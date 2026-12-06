@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>CodeD.CSV2Heatmap.Comparison</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\CodeD.CSV2Heatmap\CodeD.CSV2Heatmap.csproj" />
+    <!--
+      ScottPlot 5.0.55 is the last 5.0 release that uses SkiaSharp 2.88, the same major
+      version as this library and as OxyPlot.SkiaSharp 2.2.0. ScottPlot 5.1 needs SkiaSharp 3,
+      which cannot load in-process next to those packages.
+    -->
+    <PackageReference Include="ScottPlot" Version="5.0.55" />
+    <PackageReference Include="OxyPlot.Core" Version="2.2.0" />
+    <PackageReference Include="OxyPlot.SkiaSharp" Version="2.2.0" />
+    <PackageReference Include="BenchmarkDotNet" Version="0.14.0" />
+    <PackageReference Include="SkiaSharp" Version="2.88.9" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="2.88.9" />
+  </ItemGroup>
+
+</Project>

@@ -1,8 +1,31 @@
 # CodeD.CSV2Heatmap
 
+**CSVのグリッドデータとXYZ点群から、ヒートマップ画像を描画する.NETライブラリです。** AFMの表面形状、プロフィロメータの高さマップ、強度分布を、SIMDで高速に画像化します。
+
 日本語 | [English](README.md)
 
-2Dマップデータ（CSV形式）からヒートマップ画像を生成する.NETライブラリです。表面粗さ測定、X線集光強度分布、点群データなど、科学計測データの可視化に最適です。
+速度比較（matplotlib / ScottPlot / OxyPlot、4000×4000 を含む）と Quick start は [English README](README.md#benchmarks) に実測値があります。下の画像はこのライブラリで描いたものです。
+
+<table>
+  <tr>
+    <td align="center" valign="top">
+      <img src="docs/images/afm-surface.png" width="420" alt="AFM風の表面形状。単分子段差、島、ピット、スクラッチ">
+    </td>
+    <td align="center" valign="top">
+      <img src="docs/images/profilometer-height.png" width="420" alt="プロフィロメータ風の高さマップ。研削目と摩耗溝">
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top">
+      <img src="docs/images/xyz-point-cloud.png" width="420" alt="XYZ点群。基板上の球冠と小さな粒子">
+    </td>
+    <td align="center" valign="top">
+      <img src="docs/images/intensity-log.png" width="420" alt="対数スケールの強度マップ。集光スポットと回折リング">
+    </td>
+  </tr>
+</table>
+
+2Dマップデータ（CSV形式）からヒートマップ画像を生成します。表面粗さ測定、X線集光強度分布、点群データなど、科学計測データの可視化に向いています。
 
 **対応データ形式:**
 - **Grid Data** (Height Map / Surface Map / Intensity Map / Raster Map)
