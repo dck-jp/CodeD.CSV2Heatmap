@@ -142,3 +142,33 @@ Notes:
 - `log/ln` paths benefit from devirtualized scalar math; additional vectorization would require Math intrinsics or approximations.
 
 
+## Optimization v5: AVX2 Intrinsics, 2D Tiling, Direct UTF-8 Parsing & O(N) XYZ Grid Inference (2026-12-06)
+
+Environment: Windows 11 (10.0.26300), .NET 8.0.30 (X64 RyuJIT AVX2, FMA)
+
+Changes:
+- **HeatmapRenderer**:
+  - Added zero-transpose row-major direct rendering path when initialized via `CreateAsync`.
+  - Implemented 4x4 SSE2 in-register matrix transpose + 2D cache tiling (`32x256`) for `Data[,]` to eliminate 4KB strided write aliasing and false sharing.
+  - Added AVX2/FMA vectorized logarithm (`FastLogAvx2`) for `ConvertMode.log` and `ConvertMode.ln`.
+  - Raised `Parallel.For` threshold to `32,768` pixels to remove ThreadPool overhead on small/medium maps.
+  - Replaced `O(W*H)` normal-equation coefficient loop in `GetPlaneCorrection` with `O(1)` closed-form sums + AVX2/FMA accumulation (also fixing singular matrix bug on square grids).
+- **GridCsvParser**:
+  - Reduced file reads from 3 full passes to 1 sequential read (64KB header encoding detection + direct UTF-8 `byte[]` buffer).
+  - Added AVX2 newline offset scanning, AVX2 delimiter bitmasking, inline fast UTF-8 numeric parsing, and register-local `min`/`max` reduction (eliminating false sharing).
+- **XyzCsvParser**:
+  - Eliminated 10+ redundant `Distinct().OrderBy()` LINQ passes (`O(N log N)`) in favor of single-pass `O(N)` `AxisStats` (`min1`, `min2`, `max`) tracking.
+  - Removed eager `ToArray()` and boxing `Data.Cast<double>().Min()/Max()` calls to preserve lazy `Data[,]` materialization.
+  - Unified with single-read UTF-8 + AVX2 parallel line parsing and early column exit.
+
+| Benchmark | v1.2.0 Baseline | Optimized (v5) | Speedup | Alloc (v1.2.0 -> v5) |
+|---|---:|---:|---:|---:|
+| `ToBitmap_Medium_None_Rainbow` | 10.822 us | 2.484 us | **4.36x** (-77.0%) | 4.32 KB -> 176 B (-96.0%) |
+| `ToBitmap_Large_None_Rainbow` | 57.560 us | 16.259 us | **3.54x** (-71.8%) | 4.06 KB -> 3.05 KB (-25.0%) |
+| `ToBitmap_XLarge_None_Rainbow` | 1,378.564 us | 795.111 us | **1.73x** (-42.3%) | 4.81 KB -> 4.87 KB (Gen0: 0) |
+| `ToBitmap_Medium_Log_Rainbow` | 13.571 us | 8.087 us | **1.68x** (-40.4%) | 4.55 KB -> 176 B (-96.1%) |
+| `ToBitmap_Medium_Ln_Rainbow` | 13.234 us | 8.008 us | **1.65x** (-39.5%) | 4.54 KB -> 176 B (-96.1%) |
+| `PlaneCorrection_Medium` | 17.208 us | 4.497 us | **3.83x** (-73.9%) | 32.12 KB -> 32.15 KB |
+| `RotateCW_Medium` | 8.170 us | 5.752 us | **1.42x** (-29.6%) | 32.12 KB -> 32.15 KB |
+| `Parse_GridSampleStar` (17.3 MB) | 148.0 ms | 10.16 ms | **14.57x** (-93.1%) | 34.77 MB -> 6.93 KB (-99.98%) |
+| `Parse_XyzSampleStar` (69.6 MB) | 2,044.0 ms | 59.60 ms | **34.30x** (-97.1%) | 1.57 GB -> 24.9 MB (-98.4%, GC: 0) |
