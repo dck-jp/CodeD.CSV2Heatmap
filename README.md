@@ -8,6 +8,8 @@
 [![NuGet](https://img.shields.io/nuget/v/CodeD.CSV2Heatmap.svg)](https://www.nuget.org/packages/CodeD.CSV2Heatmap/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
+**[Try it in your browser](https://dck-jp.github.io/CodeD.CSV2Heatmap/).** Drop a CSV grid or an XYZ point cloud on the page. This library renders the heatmap locally. There is no install and no upload.
+
 The pictures below were produced by this library from synthetic grids (AFM-like terraces, a profilometer height map, a regular XYZ point cloud, and a log-scaled intensity map). Regenerate them with `dotnet run -c Release --project samples/CodeD.CSV2Heatmap.Gallery`.
 
 <table>
@@ -167,6 +169,15 @@ dotnet test tests/CodeD.CSV2Heatmap.Tests -c Release
 ```
 
 Targets `netstandard2.0` and `net8.0`. Runtime dependencies: SkiaSharp 2.88.8 and UTF.Unknown 2.5.1.
+
+The browser demo is [`demo/CodeD.CSV2Heatmap.Demo`](demo/CodeD.CSV2Heatmap.Demo), a Blazor WebAssembly app. It is not part of the solution build. Publishing links SkiaSharp’s WebAssembly static library and needs the .NET 8 SDK plus the `wasm-tools` workload:
+
+```bash
+dotnet workload install wasm-tools
+dotnet publish demo/CodeD.CSV2Heatmap.Demo -c Release
+```
+
+[`.github/workflows/demo-pages.yml`](.github/workflows/demo-pages.yml) publishes that project and deploys it to GitHub Pages. Gallery samples bundled in the demo are smaller copies of the surfaces above; regenerate them with `python3 demo/generate_gallery_samples.py`.
 
 ## License
 

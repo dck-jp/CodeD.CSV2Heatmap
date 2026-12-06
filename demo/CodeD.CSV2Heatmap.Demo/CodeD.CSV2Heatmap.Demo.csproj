@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>CodeD.CSV2Heatmap.Demo</RootNamespace>
+    <AssemblyName>CodeD.CSV2Heatmap.Demo</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <!-- GitHub Pages does not send Content-Encoding for precompressed Blazor files. -->
+    <BlazorEnableCompression>false</BlazorEnableCompression>
+    <!-- Charset detection and Skia entry points are reflection-heavy. Keep them. -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <RunAOTCompilation>false</RunAOTCompilation>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+  <!-- The runtime pack ships unused .br/.gz twins. GitHub Pages will not serve them with Content-Encoding, and the boot manifest requests the uncompressed names. -->
+  <Target Name="RemoveUnusedCompressedArtifacts" AfterTargets="Publish">
+    <ItemGroup>
+      <_UnusedCompressed Include="$(PublishDir)wwwroot/**/*.br" />
+      <_UnusedCompressed Include="$(PublishDir)wwwroot/**/*.gz" />
+    </ItemGroup>
+    <Delete Files="@(_UnusedCompressed)" />
+  </Target>
+
+  <!--
+    SkiaSharp 2.88.8 has no browser native binary in the main package.
+    NativeAssets.WebAssembly contains libSkiaSharp.a. Views.Blazor is the package
+    that actually links it: on net8.0 it picks the single-threaded Emscripten 3.1.34
+    build and adds the GL interop script the linker expects.
+    GitHub Pages cannot send COOP/COEP, so the multithreaded build cannot run there.
+    Publish with a compiler that accepts C# 13 (the .NET 10 SDK) and the .NET 8
+    wasm-tools workload. The project stays on net8.0 so the linker uses Emscripten 3.1.34.
+    A newer Emscripten will not link this .a.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="8.0.34" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="8.0.34" PrivateAssets="all" />
+    <PackageReference Include="SkiaSharp" Version="2.88.8" />
+    <PackageReference Include="SkiaSharp.NativeAssets.WebAssembly" Version="2.88.8" />
+    <PackageReference Include="SkiaSharp.Views.Blazor" Version="2.88.8" />
+    <PackageReference Include="System.Text.Encoding.CodePages" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\CodeD.CSV2Heatmap\CodeD.CSV2Heatmap.csproj" />
+  </ItemGroup>
+
+</Project>

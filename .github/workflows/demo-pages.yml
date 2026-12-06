@@ -1,0 +1,100 @@
+# Deploys the Blazor WebAssembly demo to GitHub Pages.
+#
+# The repository owner must set Pages to GitHub Actions once:
+#   Settings → Pages → Build and deployment → Source: GitHub Actions
+# The site is then https://dck-jp.github.io/CodeD.CSV2Heatmap/
+#
+# The library uses C# 13, so the compiler is the .NET 10 SDK.
+# The demo still targets net8.0: SkiaSharp 2.88.8's browser static library
+# was built with Emscripten 3.1.34, which is the toolchain in the .NET 8
+# wasm-tools workload. A net8.0 publish run by the .NET 10 SDK uses that toolchain.
+
+name: Deploy demo to GitHub Pages
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "demo/**"
+      - "src/CodeD.CSV2Heatmap/**"
+      - ".github/workflows/demo-pages.yml"
+  pull_request:
+    paths:
+      - "demo/**"
+      - "src/CodeD.CSV2Heatmap/**"
+      - ".github/workflows/demo-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 and .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            8.0.x
+
+      - name: Install the .NET 8 WebAssembly tools
+        run: |
+          cat > /tmp/global.json << 'EOF'
+          {
+            "sdk": {
+              "version": "8.0.100",
+              "rollForward": "latestFeature"
+            }
+          }
+          EOF
+          dotnet --version
+          dotnet workload install wasm-tools
+          rm -f /tmp/global.json
+        working-directory: /tmp
+
+      - name: Publish the demo
+        run: dotnet publish demo/CodeD.CSV2Heatmap.Demo/CodeD.CSV2Heatmap.Demo.csproj -c Release -o "${{ runner.temp }}/demo"
+
+      - name: Point the base href at the project site
+        run: |
+          index="${{ runner.temp }}/demo/wwwroot/index.html"
+          sed -i 's|<base href="/" />|<base href="/CodeD.CSV2Heatmap/" />|' "$index"
+          grep -n 'base href' "$index"
+
+      - name: Setup Pages
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/demo/wwwroot
+
+  deploy:
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
