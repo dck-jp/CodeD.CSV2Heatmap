@@ -11,7 +11,6 @@ internal class Program
         Directory.CreateDirectory(artifactsPath);
 
         var config = DefaultConfig.Instance.WithArtifactsPath(artifactsPath);
-        BenchmarkRunner.Run<HeatmapRendererBenchmarks>(config);
-        BenchmarkRunner.Run<GridCsvParserBenchmarks>(config);
+        BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args, config);
     }
 }
