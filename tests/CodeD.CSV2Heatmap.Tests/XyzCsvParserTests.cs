@@ -1,5 +1,8 @@
 ﻿using System;
+using System.Buffers;
 using System.IO;
+using System.Reflection;
+using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using CodeD;
 
@@ -9,129 +12,149 @@ namespace CodeD.Tests
     public class XyzCsvParserTests
     {
         [TestMethod]
-        public async System.Threading.Tasks.Task XyzCsvParser_TabSeparated_WithHeader_Test()
+        public async Task XyzCsvParser_TabSeparated_WithHeader_Test()
         {
-            // Arrange
             var filePath = TestHelpers.GetTestFilePath("sample_tab_separated.txt");
-            var zColNum = 3; // z1 column
-
-            // Act
-            var xyz = await XyzCsvParser.CreateAsync(filePath, zColNum);
+            using var xyz = await XyzCsvParser.CreateAsync(filePath, zColNum: 3);
             var array = xyz.Data;
             var header = xyz.Header;
 
-            // Assert
-            Assert.IsNotNull(xyz, "XYZData object should be created");
-            Assert.IsNotNull(array, "Array should be generated");
-            Assert.IsTrue(header.Contains("header1"), "Header information should be included");
-            Assert.IsTrue(header.Contains("header2"), "Header information should be included");
-
-            // Array size check (3x2 grid data)
-            Assert.AreEqual(3, array.GetLength(0), "X dimension size should be correct");
-            Assert.AreEqual(2, array.GetLength(1), "Y dimension size should be correct");
+            Assert.IsNotNull(xyz);
+            Assert.IsNotNull(array);
+            Assert.IsTrue(header.Contains("header1"));
+            Assert.IsTrue(header.Contains("header2"));
+            Assert.AreEqual(3, array.GetLength(0));
+            Assert.AreEqual(2, array.GetLength(1));
+            Assert.AreEqual(10.5, array[0, 0]);
+            Assert.AreEqual(15.0, array[2, 1]);
         }
 
         [TestMethod]
-        public async System.Threading.Tasks.Task XyzCsvParser_CommaSeparated_Test()
+        public async Task XyzCsvParser_CommaSeparated_Test()
         {
-            // Arrange
             var filePath = TestHelpers.GetTestFilePath("sample_comma_separated.txt");
-            var zColNum = 3; // z1 column
-
-            // Act
-            var xyz = await XyzCsvParser.CreateAsync(filePath, zColNum);
+            using var xyz = await XyzCsvParser.CreateAsync(filePath, zColNum: 3);
             var array = xyz.Data;
             var header = xyz.Header;
 
-            // Assert
-            Assert.IsNotNull(xyz, "XYZData object should be created");
-            Assert.IsNotNull(array, "Array should be generated");
-            Assert.IsTrue(header.Contains("テストデータ"), "Header information should be included");
-
-            // Array size check (3x2 grid data)
-            Assert.AreEqual(3, array.GetLength(0), "X dimension size should be correct");
-            Assert.AreEqual(2, array.GetLength(1), "Y dimension size should be correct");
+            Assert.IsNotNull(xyz);
+            Assert.IsNotNull(array);
+            Assert.IsTrue(header.Contains("テストデータ"));
+            Assert.AreEqual(3, array.GetLength(0));
+            Assert.AreEqual(2, array.GetLength(1));
         }
 
         [TestMethod]
-        public async System.Threading.Tasks.Task XyzCsvParser_RealData_Test()
+        public async Task XyzCsvParser_RealData_Test()
         {
-            // Arrange
             var filePath = TestHelpers.GetTestFilePath("sample_real_data.txt");
-            var zColNum = 3; // z1 column
-
-            // Act
-            var xyz = await XyzCsvParser.CreateAsync(filePath, zColNum);
+            using var xyz = await XyzCsvParser.CreateAsync(filePath, zColNum: 3);
             var header = xyz.Header;
             var array = xyz.Data;
 
-            // Assert
-            Assert.IsNotNull(xyz, "XYZData object should be created");
-            Assert.IsNotNull(array, "Array should be generated");
-            Assert.IsTrue(header.Contains("データ開始"), "Header information should be included");
-
-            // Array size check (3x3 grid data)
-            Assert.AreEqual(3, array.GetLength(0), "X dimension size should be correct");
-            Assert.AreEqual(3, array.GetLength(1), "Y dimension size should be correct");
-
-            // Test specific values
-            Assert.AreNotEqual(double.NaN, array[0, 0], "First data point should be valid value");
+            Assert.IsNotNull(xyz);
+            Assert.IsNotNull(array);
+            Assert.IsTrue(header.Contains("データ開始"));
+            Assert.AreEqual(3, array.GetLength(0));
+            Assert.AreEqual(3, array.GetLength(1));
+            Assert.IsFalse(double.IsNaN(array[0, 0]));
         }
 
         [TestMethod]
-        public async System.Threading.Tasks.Task XyzCsvParser_InvalidColumnNumber_Test()
+        public async Task XyzCsvParser_InvalidColumnNumber_Test()
         {
-            // Arrange
             var filePath = TestHelpers.GetTestFilePath("sample_tab_separated.txt");
-            var zColNum = 10; // Invalid column number
-
-            // Act
-            var xyz = await XyzCsvParser.CreateAsync(filePath, zColNum);
+            using var xyz = await XyzCsvParser.CreateAsync(filePath, zColNum: 10);
             var array = xyz.Data;
 
-            // Assert
-            Assert.IsNotNull(xyz, "XYZData object should be created");
-            Assert.IsNull(array, "Array should be null for invalid column number");
+            Assert.IsNotNull(xyz);
+            Assert.IsNull(array);
         }
 
         [TestMethod]
-        public async System.Threading.Tasks.Task XyzCsvParser_HeaderParsing_Test()
+        public async Task XyzCsvParser_HeaderParsing_Test()
         {
-            // Arrange
             var filePath = TestHelpers.GetTestFilePath("sample_tab_separated.txt");
-            var zColNum = 3; // z1 column
+            using var xyz = await XyzCsvParser.CreateAsync(filePath, zColNum: 3);
 
-            // Act
-            var xyz = await XyzCsvParser.CreateAsync(filePath, zColNum);
-
-            // Assert
-            Assert.IsNotNull(xyz.Header, "Header should be retrieved");
-            Assert.IsTrue(xyz.Header.Length > 0, "Header should not be empty");
+            Assert.IsNotNull(xyz.Header);
+            Assert.IsTrue(xyz.Header.Length > 0);
             var headerLines = xyz.Header.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            Assert.IsTrue(headerLines.Length >= 2, "Header should have 2 or more lines");
+            Assert.IsTrue(headerLines.Length >= 2);
         }
 
         [TestMethod]
-        public async System.Threading.Tasks.Task XyzCsvParser_CreateAsync_Test()
+        public async Task XyzCsvParser_CreateAsync_Test()
         {
-            // Arrange
             var filePath = TestHelpers.GetTestFilePath("sample_tab_separated.txt");
-            var zColNum = 3; // z1 column
-
-            // Act
-            var xyz = await XyzCsvParser.CreateAsync(filePath, zColNum);
+            using var xyz = await XyzCsvParser.CreateAsync(filePath, zColNum: 3);
             var array = xyz.Data;
             var header = xyz.Header;
 
-            // Assert
-            Assert.IsNotNull(xyz, "XyzCsvParser object should be created");
-            Assert.IsNotNull(array, "Array should be generated");
-            Assert.IsTrue(header.Contains("header1"), "Header information should be included");
-            Assert.IsTrue(header.Contains("header2"), "Header information should be included");
+            Assert.IsNotNull(xyz);
+            Assert.IsNotNull(array);
+            Assert.IsTrue(header.Contains("header1"));
+            Assert.IsTrue(header.Contains("header2"));
+            Assert.AreEqual(3, array.GetLength(0));
+            Assert.AreEqual(2, array.GetLength(1));
+        }
 
-            // Array size check (3x2 grid data)
-            Assert.AreEqual(3, array.GetLength(0), "X dimension size should be correct");
-            Assert.AreEqual(2, array.GetLength(1), "Y dimension size should be correct");
+        [TestMethod]
+        public async Task XyzCsvParser_ZeroCopyBuffer_And_Extract_Test()
+        {
+            var filePath = TestHelpers.GetTestFilePath("sample_tab_separated.txt");
+            using var xyz = await XyzCsvParser.CreateAsync(filePath, zColNum: 3);
+
+            // True zero-copy: row-major buffer must exist BEFORE accessing Data[,]
+            var mem = xyz.GetRowMajorBuffer(createIfMissing: false);
+            Assert.IsFalse(mem.IsEmpty);
+            Assert.AreEqual(6, mem.Length);
+            Assert.AreEqual(10.5, mem.Span[0]);
+            Assert.AreEqual(15.0, mem.Span[5]);
+
+            var extracted = xyz.ExtractRowMajorBuffer(createIfMissing: false);
+            try
+            {
+                Assert.IsNotNull(extracted);
+                Assert.ThrowsException<InvalidOperationException>(() => { var _ = xyz.Data; });
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(extracted);
+            }
+        }
+
+        [TestMethod]
+        public async Task XyzSampleStar_Matches_GridSampleStar_Test()
+        {
+            var assemblyLocation = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+            var root = Path.GetFullPath(Path.Combine(assemblyLocation, "..", "..", "..", "..", ".."));
+            var xyzPath = Path.Combine(root, "samples", "xyz_sample_star.csv");
+            var gridPath = Path.Combine(root, "samples", "grid_sample_star.csv");
+
+            using var xyz = await XyzCsvParser.CreateAsync(xyzPath, zColNum: 3);
+            using var grid = await GridCsvParser.CreateAsync(gridPath);
+
+            Assert.AreEqual(grid.XSize, xyz.XSize);
+            Assert.AreEqual(grid.YSize, xyz.YSize);
+            Assert.AreEqual(grid.Min, xyz.Min);
+            Assert.AreEqual(grid.Max, xyz.Max);
+
+            AssertBuffersEqual(
+                grid.GetRowMajorBuffer(createIfMissing: false),
+                xyz.GetRowMajorBuffer(createIfMissing: false));
+        }
+
+        private static void AssertBuffersEqual(ReadOnlyMemory<double> expectedMem, ReadOnlyMemory<double> actualMem)
+        {
+            ReadOnlySpan<double> expected = expectedMem.Span;
+            ReadOnlySpan<double> actual = actualMem.Span;
+            Assert.AreEqual(expected.Length, actual.Length);
+
+            for (int i = 0; i < expected.Length; i++)
+            {
+                Assert.AreEqual(expected[i], actual[i], $"Mismatch at index {i}");
+            }
         }
     }
 }
