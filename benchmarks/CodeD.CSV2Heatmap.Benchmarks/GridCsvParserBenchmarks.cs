@@ -29,7 +29,7 @@ public class GridCsvParserBenchmarks
     [Benchmark]
     public async Task Parse_GridSampleStar()
     {
-        var p = await GridCsvParser.CreateAsync(sampleFilePath).ConfigureAwait(false);
+        using var p = await GridCsvParser.CreateAsync(sampleFilePath).ConfigureAwait(false);
         GC.KeepAlive(p);
     }
 }
