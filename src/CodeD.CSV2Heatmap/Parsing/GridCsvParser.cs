@@ -257,8 +257,8 @@ namespace CodeD
 
                 Encoding encoding = DetectEncodingFast(fs);
 
-                // Fast single-read UTF-8 / ASCII direct byte path
-                if (IsAsciiCompatibleSingleByteOrUtf8(encoding) && fileLenLong <= Array.MaxLength)
+                // Fast single-read UTF-8 / ASCII direct byte path(0x7FFFFFC7 = max byte[] length in .NET)
+                if (IsAsciiCompatibleSingleByteOrUtf8(encoding) && fileLenLong <= 0x7FFFFFC7L)
                 {
                     int fileLen = (int)fileLenLong;
                     byte[] rawBytes = ArrayPool<byte>.Shared.Rent(fileLen);
@@ -484,7 +484,9 @@ namespace CodeD
             buffer = next;
         }
 
+#if NET8_0_OR_GREATER
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+#endif
         private static unsafe void ParseRowRangeUtf8(
             byte* pBase, int totalBytes, int* rowStarts,
             int rStart, int rEnd, int xSize, byte sep, double* dstBase,
