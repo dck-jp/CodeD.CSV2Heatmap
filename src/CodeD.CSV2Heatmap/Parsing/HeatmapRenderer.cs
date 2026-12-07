@@ -107,18 +107,16 @@ namespace CodeD
         {
             if (_disposed) return;
             _disposed = true;
-            var buf = _rowMajorBuffer;
-            if (buf != null && _rowMajorBufferFromPool)
+            if (disposing)
             {
-                _rowMajorBuffer = null;
-                _rowMajorBufferFromPool = false;
-                ArrayPool<double>.Shared.Return(buf, clearArray: false);
+                var buf = _rowMajorBuffer;
+                if (buf != null && _rowMajorBufferFromPool)
+                {
+                    _rowMajorBuffer = null;
+                    _rowMajorBufferFromPool = false;
+                    ArrayPool<double>.Shared.Return(buf, clearArray: false);
+                }
             }
-        }
-
-        ~HeatmapRenderer()
-        {
-            Dispose(false);
         }
 
         public static async Task<HeatmapRenderer> CreateAsync(string filename, double pixelSize = 0)
@@ -130,26 +128,27 @@ namespace CodeD
 
         private async Task InitializeAsync(string filename, double pixelSize)
         {
-            var parser = await GridCsvParser.CreateAsync(filename).ConfigureAwait(false);
-            Header = parser.Header;
-            XSize = parser.XSize;
-            YSize = parser.YSize;
-            Max = parser.Max;
-            Min = parser.Min;
-            _hasCachedRange = !double.IsNaN(Min) && !double.IsNaN(Max);
-            PixelSize = pixelSize;
-            EnablesOutOfRangeColor = false;
+            using (var parser = await GridCsvParser.CreateAsync(filename).ConfigureAwait(false))
+            {
+                Header = parser.Header;
+                XSize = parser.XSize;
+                YSize = parser.YSize;
+                Max = parser.Max;
+                Min = parser.Min;
+                _hasCachedRange = !double.IsNaN(Min) && !double.IsNaN(Max);
+                PixelSize = pixelSize;
+                EnablesOutOfRangeColor = false;
 
-            if (XSize > 0 && YSize > 0)
-            {
-                _rowMajorBuffer = parser.ExtractRowMajorBuffer(createIfMissing: true);
-                _rowMajorBufferFromPool = true;
+                if (XSize > 0 && YSize > 0)
+                {
+                    _rowMajorBuffer = parser.ExtractRowMajorBuffer(createIfMissing: true);
+                    _rowMajorBufferFromPool = true;
+                }
+                else
+                {
+                    _data = new double[0, 0];
+                }
             }
-            else
-            {
-                _data = new double[0, 0];
-            }
-            parser.Dispose();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -250,22 +249,30 @@ namespace CodeD
                 }
 
                 var bitmap = new SKBitmap(XSize, YSize, SKColorType.Rgba8888, SKAlphaType.Opaque);
-                if (XSize == 0 || YSize == 0) return bitmap;
+                try
+                {
+                    if (XSize == 0 || YSize == 0) return bitmap;
 
-                if (_rowMajorBuffer != null)
-                {
-                    ProcessBitmapRowMajor(bitmap, _rowMajorBuffer, minVal, maxVal, convertMode, packed);
-                }
-                else if (Vector.IsHardwareAccelerated && (XSize * YSize) >= 16)
-                {
-                    ProcessBitmapColMajorOptimized(bitmap, minVal, maxVal, convertMode, packed);
-                }
-                else
-                {
-                    ProcessBitmapScalar(bitmap, minVal, maxVal, convertMode, packed);
-                }
+                    if (_rowMajorBuffer != null)
+                    {
+                        ProcessBitmapRowMajor(bitmap, _rowMajorBuffer, minVal, maxVal, convertMode, packed);
+                    }
+                    else if (Vector.IsHardwareAccelerated && (XSize * YSize) >= 16)
+                    {
+                        ProcessBitmapColMajorOptimized(bitmap, minVal, maxVal, convertMode, packed);
+                    }
+                    else
+                    {
+                        ProcessBitmapScalar(bitmap, minVal, maxVal, convertMode, packed);
+                    }
 
-                return bitmap;
+                    return bitmap;
+                }
+                catch
+                {
+                    bitmap.Dispose();
+                    throw;
+                }
             }
             catch (Exception e)
             {
@@ -734,59 +741,67 @@ namespace CodeD
         private unsafe SKBitmap CreateBitmapWithOutOfRangeColor(double min, double max, ConvertMode convertMode, uint[] packed)
         {
             var bitmap = new SKBitmap(XSize, YSize, SKColorType.Rgba8888, SKAlphaType.Opaque);
-            int width = XSize;
-            int height = YSize;
-            if (width == 0 || height == 0) return bitmap;
-
-            double range = max - min;
-            double invScaleLn = range > 0 ? 764.0 / Math.Log(range) : 0.0;
-            double invScaleLog10 = range > 0 ? 764.0 / Math.Log10(range) : 0.0;
-            double scale = range != 0.0 ? 764.0 / range : 0.0;
-            uint outOfRangePacked = (uint)((OutOfRangeColor.Alpha << 24) | (OutOfRangeColor.Blue << 16) | (OutOfRangeColor.Green << 8) | OutOfRangeColor.Red);
-            double logOffset = -min + double.Epsilon;
-
-            var data = Data;
-            var pixelPtr = (uint*)bitmap.GetPixels().ToPointer();
-            int stride = bitmap.RowBytes >> 2;
-
-            fixed (uint* packedBase = packed)
+            try
             {
-                nint dstAddr = (nint)pixelPtr;
-                nint packedAddr = (nint)packedBase;
+                int width = XSize;
+                int height = YSize;
+                if (width == 0 || height == 0) return bitmap;
 
-                void ProcessRows(int yStart, int yEnd)
+                double range = max - min;
+                double invScaleLn = range > 0 ? 764.0 / Math.Log(range) : 0.0;
+                double invScaleLog10 = range > 0 ? 764.0 / Math.Log10(range) : 0.0;
+                double scale = range != 0.0 ? 764.0 / range : 0.0;
+                uint outOfRangePacked = (uint)((OutOfRangeColor.Alpha << 24) | (OutOfRangeColor.Blue << 16) | (OutOfRangeColor.Green << 8) | OutOfRangeColor.Red);
+                double logOffset = -min + double.Epsilon;
+
+                var data = Data;
+                var pixelPtr = (uint*)bitmap.GetPixels().ToPointer();
+                int stride = bitmap.RowBytes >> 2;
+
+                fixed (uint* packedBase = packed)
                 {
-                    uint* pDst = (uint*)dstAddr;
-                    uint* pTable = (uint*)packedAddr;
-                    for (int y = yStart; y < yEnd; y++)
+                    nint dstAddr = (nint)pixelPtr;
+                    nint packedAddr = (nint)packedBase;
+
+                    void ProcessRows(int yStart, int yEnd)
                     {
-                        uint* rowPtr = pDst + (long)y * stride;
-                        for (int x = 0; x < width; x++)
+                        uint* pDst = (uint*)dstAddr;
+                        uint* pTable = (uint*)packedAddr;
+                        for (int y = yStart; y < yEnd; y++)
                         {
-                            double value = data[x, y];
-                            if (value > max || value < min || double.IsNaN(value))
+                            uint* rowPtr = pDst + (long)y * stride;
+                            for (int x = 0; x < width; x++)
                             {
-                                rowPtr[x] = outOfRangePacked;
-                            }
-                            else
-                            {
-                                rowPtr[x] = MapSingleScalar(value, min, scale, logOffset, invScaleLog10, invScaleLn, convertMode, pTable);
+                                double value = data[x, y];
+                                if (value > max || value < min || double.IsNaN(value))
+                                {
+                                    rowPtr[x] = outOfRangePacked;
+                                }
+                                else
+                                {
+                                    rowPtr[x] = MapSingleScalar(value, min, scale, logOffset, invScaleLog10, invScaleLn, convertMode, pTable);
+                                }
                             }
                         }
                     }
+
+                    if (width * height >= ParallelPixelThreshold)
+                    {
+                        Parallel.For(0, height, y => ProcessRows(y, y + 1));
+                    }
+                    else
+                    {
+                        ProcessRows(0, height);
+                    }
                 }
 
-                if (width * height >= ParallelPixelThreshold)
-                {
-                    Parallel.For(0, height, y => ProcessRows(y, y + 1));
-                }
-                else
-                {
-                    ProcessRows(0, height);
-                }
+                return bitmap;
             }
-
-            return bitmap;
+            catch
+            {
+                bitmap.Dispose();
+                throw;
+            }
         }
 
         private unsafe void ProcessBitmapScalar(SKBitmap bitmap, double min, double max, ConvertMode convertMode, uint[] packed)

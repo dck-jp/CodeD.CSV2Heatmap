@@ -151,17 +151,12 @@ namespace CodeD
         {
             if (_disposed) return;
             _disposed = true;
-            if (_rowMajorBuffer != null && _rowMajorBufferIsFromPool)
+            if (disposing && _rowMajorBuffer != null && _rowMajorBufferIsFromPool)
             {
                 ArrayPool<double>.Shared.Return(_rowMajorBuffer, clearArray: false);
                 _rowMajorBuffer = null;
                 _rowMajorBufferIsFromPool = false;
             }
-        }
-
-        ~XyzCsvParser()
-        {
-            Dispose(false);
         }
 
         private delegate bool SpanTryParseDelegate(ReadOnlySpan<char> span, NumberStyles style, IFormatProvider provider, out double result);

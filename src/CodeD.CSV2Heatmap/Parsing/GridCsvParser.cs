@@ -95,17 +95,12 @@ namespace CodeD
         {
             if (_disposed) return;
             _disposed = true;
-            if (_rowMajorBuffer != null && _rowMajorBufferIsFromPool)
+            if (disposing && _rowMajorBuffer != null && _rowMajorBufferIsFromPool)
             {
                 ArrayPool<double>.Shared.Return(_rowMajorBuffer, clearArray: false);
                 _rowMajorBuffer = null;
                 _rowMajorBufferIsFromPool = false;
             }
-        }
-
-        ~GridCsvParser()
-        {
-            Dispose(false);
         }
 
         public ReadOnlyMemory<double> GetRowMajorBuffer(bool createIfMissing = false)

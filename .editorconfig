@@ -1,0 +1,12 @@
+[*.cs]
+# Prevent recurring IDisposable leaks (ArrayPool buffers, SKBitmap native memory;
+# cf. commits 842ab52, 8cd0f82, 9f81fb9) and unsafe managed-object access in finalizers.
+dotnet_diagnostic.IDISP001.severity = error
+dotnet_diagnostic.IDISP004.severity = error
+dotnet_diagnostic.IDISP017.severity = error
+dotnet_diagnostic.IDISP023.severity = error
+
+[benchmarks/**/*.cs]
+# BenchmarkDotNet manages instance lifetimes via [GlobalSetup]/[GlobalCleanup] rather than IDisposable.
+dotnet_diagnostic.IDISP003.severity = none
+dotnet_diagnostic.IDISP006.severity = none
