@@ -4,6 +4,8 @@
 
 日本語 | [English](README.md)
 
+**[ブラウザで試す](https://dck-jp.github.io/CodeD.CSV2Heatmap/)。** CSV または XYZ をページにドロップすると、このライブラリが手元のブラウザでヒートマップを描画します。インストールも、ファイルのアップロードも不要です。
+
 速度比較（matplotlib / ScottPlot / OxyPlot、4000×4000 を含む）と Quick start は [English README](README.md#benchmarks) に実測値があります。下の画像はこのライブラリで描いたものです。
 
 <table>

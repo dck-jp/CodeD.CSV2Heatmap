@@ -1,0 +1,187 @@
+@page "/"
+
+<PageTitle>CodeD.CSV2Heatmap — try it in the browser</PageTitle>
+
+<header class="top">
+    <div>
+        <p class="brand">CodeD.CSV2Heatmap</p>
+        <h1>Render a heatmap from a CSV grid or an XYZ point cloud.</h1>
+        <p class="lede">The same .NET library as the NuGet package, running in this tab. Parsing and drawing stay on your machine.</p>
+    </div>
+    <nav>
+        <a href="https://github.com/dck-jp/CodeD.CSV2Heatmap" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://www.nuget.org/packages/CodeD.CSV2Heatmap/" target="_blank" rel="noopener">NuGet</a>
+        <a href="https://github.com/dck-jp/CodeD.CSV2Heatmap/blob/master/docs/USAGE.md" target="_blank" rel="noopener">Usage</a>
+    </nav>
+</header>
+
+<main class="layout">
+    <section class="controls">
+        <div class="drop">
+            <InputFile id="file-input" aria-label="CSV or XYZ file" OnChange="OnFileSelected" disabled="@_busy" />
+            <div>
+                <strong>Drop a CSV or XYZ file</strong>
+                <div>or click to browse. Tab, comma, or space.</div>
+            </div>
+        </div>
+
+        @foreach (var group in DemoSamples.All.GroupBy(sample => sample.Group))
+        {
+            <p class="group">@group.Key</p>
+            <div class="chips">
+                @foreach (var sample in group)
+                {
+                    <button type="button"
+                            class="@ChipClass(sample)"
+                            data-sample="@sample.Id"
+                            disabled="@_busy"
+                            @onclick="() => LoadSampleAsync(sample)">
+                        <span>@sample.Title</span>
+                        <small>@sample.Note</small>
+                    </button>
+                }
+            </div>
+        }
+
+        <div class="fields">
+            <label class="field">
+                <span>Format</span>
+                <select id="format-mode" value="@_format" @onchange="OnFormatChanged" disabled="@(_busy || _bytes is null)">
+                    <option value="auto">Auto</option>
+                    <option value="grid">Grid CSV</option>
+                    <option value="xyz">XYZ point cloud</option>
+                </select>
+            </label>
+            @if (!string.IsNullOrEmpty(DetectionLabel))
+            {
+                <p class="hint">@DetectionLabel</p>
+            }
+
+            <label class="field">
+                <span>Z column</span>
+                <input type="text" inputmode="numeric" value="@_zColumn" @onchange="OnZChanged" disabled="@(_busy || _kindUsed != MapKind.Xyz)" />
+            </label>
+            <p class="hint">1-based. Column 3 is the first Z value. X is column 1, Y is column 2.</p>
+
+            <label class="field">
+                <span>Color</span>
+                <select id="color-mode" value="@_color" @onchange="OnColorChanged" disabled="@(_busy || _map is null)">
+                    <option value="Rainbow">Rainbow</option>
+                    <option value="Monochorome" title="ColorMode.Monochorome">Monochrome</option>
+                    <option value="BlackPurpleWhite">Black–purple–white</option>
+                </select>
+            </label>
+
+            <label class="field">
+                <span>Scale</span>
+                <select id="scale-mode" value="@_convert" @onchange="OnConvertChanged" disabled="@(_busy || _map is null)">
+                    <option value="None">Linear</option>
+                    <option value="log">log10</option>
+                    <option value="ln">Natural log</option>
+                </select>
+            </label>
+
+            <label class="check">
+                <input type="checkbox" checked="@_autoScale" @onchange="OnAutoChanged" disabled="@(_busy || _map is null)" />
+                Auto scale from the data range
+            </label>
+            <div class="row">
+                <label class="field">
+                    <span>Minimum</span>
+                    <input type="text" inputmode="decimal" value="@FormatNumber(_min)" @onchange="OnMinChanged" disabled="@(_busy || _autoScale || _map is null)" />
+                </label>
+                <label class="field">
+                    <span>Maximum</span>
+                    <input type="text" inputmode="decimal" value="@FormatNumber(_max)" @onchange="OnMaxChanged" disabled="@(_busy || _autoScale || _map is null)" />
+                </label>
+            </div>
+
+            <label class="check">
+                <input id="plane-correction" type="checkbox" checked="@_plane" @onchange="OnPlaneChanged" disabled="@(_busy || _map is null)" />
+                Plane correction
+            </label>
+            <label class="field">
+                <span>Pixel size</span>
+                <input type="text" inputmode="decimal" value="@FormatNumber(_pixelSize)" @onchange="OnPixelChanged" disabled="@(_busy || _map is null)" />
+            </label>
+            <p class="hint">Plane correction removes a fitted plane. It needs a non-zero pixel size.</p>
+        </div>
+    </section>
+
+    <section class="stage">
+        @if (!string.IsNullOrEmpty(_fileName))
+        {
+            <div class="file-meta">
+                <h2>@_fileName</h2>
+                @if (!string.IsNullOrEmpty(_header))
+                {
+                    <p>@_header</p>
+                }
+            </div>
+        }
+
+        <div class="figure">
+            @if (_imageUrl is not null)
+            {
+                <img id="heatmap" src="@_imageUrl" alt="@_alt" />
+            }
+            else
+            {
+                <div class="placeholder" id="heatmap-placeholder">
+                    <p>Open a sample, or drop your own file. One cell becomes one pixel.</p>
+                </div>
+            }
+        </div>
+
+        @if (_legendUrl is not null)
+        {
+            <div class="legend">
+                <img src="@_legendUrl" alt="" />
+                <div class="legend-labels">
+                    <span>@FormatNumber(_shownMin)</span>
+                    <span>low → high</span>
+                    <span>@FormatNumber(_shownMax)</span>
+                </div>
+            </div>
+        }
+
+        @if (_hasImage)
+        {
+            <div class="times">
+                <div>
+                    <span class="k">Render</span>
+                    <strong data-testid="render-ms">@FormatMs(_renderMs)</strong>
+                    <span class="u">ms</span>
+                </div>
+                <div class="minor">
+                    <span class="k">Parse</span>
+                    <strong data-testid="parse-ms">@FormatMs(_parseMs)</strong>
+                    <span class="u">ms</span>
+                </div>
+                <div class="minor">
+                    <span class="k">PNG</span>
+                    <strong>@FormatMs(_encodeMs)</strong>
+                    <span class="u">ms</span>
+                </div>
+            </div>
+            <p class="hint" data-testid="dimensions">@_width × @_height cells · @FormatNumber(_shownMin) to @FormatNumber(_shownMax)</p>
+            <div class="actions">
+                <button id="download-png" type="button" class="primary" @onclick="DownloadAsync" disabled="@(_png is null)">Download PNG</button>
+            </div>
+        }
+
+        @if (!string.IsNullOrEmpty(_error))
+        {
+            <p class="error" data-testid="error">@_error</p>
+        }
+        @if (!string.IsNullOrEmpty(_status))
+        {
+            <p class="status" role="status">@_status</p>
+        }
+    </section>
+</main>
+
+<p class="foot">
+    CodeD.CSV2Heatmap @_libraryVersion · Blazor WebAssembly · SkiaSharp 2.88.
+    Render time is <code>ToBitmap</code> in this browser. WebAssembly here has one core, so these numbers are not the desktop benchmarks in the README.
+</p>
