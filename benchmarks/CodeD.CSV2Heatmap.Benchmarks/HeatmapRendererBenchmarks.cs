@@ -26,6 +26,14 @@ public class HeatmapRendererBenchmarks
         xlargeRenderer = new HeatmapRenderer(xlarge, 1.0);
     }
 
+    [GlobalCleanup]
+    public void Cleanup()
+    {
+        mediumRenderer.Dispose();
+        largeRenderer.Dispose();
+        xlargeRenderer.Dispose();
+    }
+
     [Benchmark]
     public void ToBitmap_Medium_None_Rainbow()
         => mediumRenderer.ToBitmap(0, 1.0, HeatmapRenderer.ColorMode.Rainbow, HeatmapRenderer.ConvertMode.None).Dispose();
@@ -50,11 +58,17 @@ public class HeatmapRendererBenchmarks
 
     [Benchmark]
     public void PlaneCorrection_Medium()
-        => GC.KeepAlive(mediumRenderer.GetPlaneCorrection());
+    {
+        using var corrected = mediumRenderer.GetPlaneCorrection();
+        GC.KeepAlive(corrected);
+    }
 
     [Benchmark]
     public void RotateCW_Medium()
-        => GC.KeepAlive(mediumRenderer.GetRotateCW());
+    {
+        using var rotated = mediumRenderer.GetRotateCW();
+        GC.KeepAlive(rotated);
+    }
 
     private static double[,] MakeData(int w, int h, Func<int, int, double> f)
     {

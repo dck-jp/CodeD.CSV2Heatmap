@@ -9,10 +9,10 @@ using CodeD;
 using SkiaSharp;
 
 // Load Grid Data asynchronously
-var heatmap = await HeatmapRenderer.CreateAsync("samples/grid_sample_simple.txt");
+using var heatmap = await HeatmapRenderer.CreateAsync("samples/grid_sample_simple.txt");
 
 // Convert to bitmap
-SKBitmap bitmap = heatmap.ToBitmap(
+using SKBitmap bitmap = heatmap.ToBitmap(
     colorMode: HeatmapRenderer.ColorMode.Rainbow,
     convertMode: HeatmapRenderer.ConvertMode.None
 );
@@ -32,16 +32,16 @@ using (var stream = File.OpenWrite("output.png"))
 using CodeD;
 
 // Parse XYZ file asynchronously (use column 3 as Z value)
-var parser = await XyzCsvParser.CreateAsync("xyz_sample.txt", zColNum: 3);
+using var parser = await XyzCsvParser.CreateAsync("xyz_sample.txt", zColNum: 3);
 
 // Convert to grid data
 double[,] gridData = parser.Data;
 
 // Create HeatmapRenderer from grid data
-var heatmap = new HeatmapRenderer(gridData);
+using var heatmap = new HeatmapRenderer(gridData);
 
 // Convert to bitmap
-var bitmap = heatmap.ToBitmap();
+using var bitmap = heatmap.ToBitmap();
 ```
 
 ## Color Modes
@@ -74,22 +74,22 @@ var bitmap3 = heatmap.ToBitmap(convertMode: HeatmapRenderer.ConvertMode.ln);
 
 ```csharp
 // Load data with pixel size specification (required for plane correction)
-var heatmap = await HeatmapRenderer.CreateAsync("data.txt", pixelSize: 1.0);
+using var heatmap = await HeatmapRenderer.CreateAsync("data.txt", pixelSize: 1.0);
 
 // Plane correction
-var corrected = heatmap.GetPlaneCorrection();
+using var corrected = heatmap.GetPlaneCorrection();
 
 // Trimming (x0, y0, width, height)
-var trimmed = heatmap.GetTrim(10, 10, 50, 50);
+using var trimmed = heatmap.GetTrim(10, 10, 50, 50);
 
 // Rotate 90 degrees clockwise
-var rotatedCW = heatmap.GetRotateCW();
+using var rotatedCW = heatmap.GetRotateCW();
 
 // Rotate 90 degrees counter-clockwise
-var rotatedCCW = heatmap.GetRotateCCW();
+using var rotatedCCW = heatmap.GetRotateCCW();
 
 // Rotate by arbitrary angle (in radians)
-var rotated45 = heatmap.GetRotate(Math.PI / 4);
+using var rotated45 = heatmap.GetRotate(Math.PI / 4);
 ```
 
 ## Accessing Data

@@ -60,19 +60,20 @@ internal static class Program
             RequireVarying(bitmap, "CodeD");
         }
 
-        var plot = new ScottPlot.Plot();
-        var hm = plot.Add.Heatmap(previewData);
-        hm.Colormap = new ScottPlot.Colormaps.Jet();
-        hm.Smooth = false;
-        plot.Axes.Frameless();
-        plot.Layout.Frameless();
-        plot.HideGrid();
-        plot.Axes.Margins(0, 0);
-        hm.Update();
-        byte[] scottPng = plot.GetImageBytes(preview, preview, ScottPlot.ImageFormat.Png);
-        File.WriteAllBytes(Path.Combine(dir, "scottplot.png"), scottPng);
-        RequirePng(scottPng, "ScottPlot");
-        plot.Dispose();
+        using (var plot = new ScottPlot.Plot())
+        {
+            var hm = plot.Add.Heatmap(previewData);
+            hm.Colormap = new ScottPlot.Colormaps.Jet();
+            hm.Smooth = false;
+            plot.Axes.Frameless();
+            plot.Layout.Frameless();
+            plot.HideGrid();
+            plot.Axes.Margins(0, 0);
+            hm.Update();
+            byte[] scottPng = plot.GetImageBytes(preview, preview, ScottPlot.ImageFormat.Png);
+            File.WriteAllBytes(Path.Combine(dir, "scottplot.png"), scottPng);
+            RequirePng(scottPng, "ScottPlot");
+        }
 
         var oxy = RenderBenchmarks.BuildOxyPlot(previewData, preview);
         var exporter = new OxyPlot.SkiaSharp.PngExporter { Width = preview, Height = preview };
@@ -100,7 +101,7 @@ internal static class Program
                 return (int)png.Size;
             });
 
-            var scott = new ScottPlot.Plot();
+            using var scott = new ScottPlot.Plot();
             var heat = scott.Add.Heatmap(data);
             heat.Colormap = new ScottPlot.Colormaps.Jet();
             heat.Smooth = false;
@@ -119,7 +120,6 @@ internal static class Program
                 heat.Update();
                 return scott.GetImageBytes(size, size, ScottPlot.ImageFormat.Png).Length;
             });
-            scott.Dispose();
 
             var model = RenderBenchmarks.BuildOxyPlot(data, size);
             var series = (OxyPlot.Series.HeatMapSeries)model.Series[0];
@@ -142,7 +142,8 @@ internal static class Program
                     RenderTarget = OxyPlot.SkiaSharp.RenderTarget.PixelGraphic
                 };
                 ((OxyPlot.IPlotModel)model).Render(context, new OxyPlot.OxyRect(0, 0, size, size));
-                return surface.PeekPixels()?.Width ?? 0;
+                using SKPixmap? pixmap = surface.PeekPixels();
+                return pixmap?.Width ?? 0;
             });
             Time("OxyPlot png", () =>
             {

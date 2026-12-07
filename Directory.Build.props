@@ -1,0 +1,5 @@
+<Project>
+  <ItemGroup Condition="!$(MSBuildProjectDirectory.Replace('\', '/').Contains('/demo/'))">
+    <PackageReference Include="IDisposableAnalyzers" Version="4.0.8" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
