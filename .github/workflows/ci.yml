@@ -1,0 +1,40 @@
+# Build and test on every push and pull request.
+# Without this, commits landed with a red test: 35ebeb2, 90cf6f6 and 1dd913b
+# all fail ToBitmapTest_SIMD_EdgeCases, and the wrong SIMD colors stayed
+# until 159b63c rewrote that loop for other reasons.
+
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same SDKs as demo-pages.yml: .NET 10 SDK to build, .NET 8 runtime for the net8.0 tests.
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            8.0.x
+
+      - run: dotnet build -c Release
+      - run: dotnet test -c Release --no-build tests/CodeD.CSV2Heatmap.Tests
