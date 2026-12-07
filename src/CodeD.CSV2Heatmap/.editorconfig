@@ -1,0 +1,4 @@
+[*.cs]
+# Prevent GUI synchronization-context deadlocks (issue #4, commit 43d894d):
+# every await inside the library must explicitly configure await behavior.
+dotnet_diagnostic.CA2007.severity = error
