@@ -137,7 +137,7 @@ namespace CodeD.Tests
             }
         }
 
-[TestMethod]
+        [TestMethod]
         public async Task Parse_ScientificNotation_Negative_And_InvalidCellInBody()
         {
             string tempFile = Path.Combine(Path.GetTempPath(), $"grid_test_{Guid.NewGuid():N}.csv");
@@ -162,6 +162,41 @@ namespace CodeD.Tests
             finally
             {
                 if (File.Exists(tempFile)) File.Delete(tempFile);
+            }
+        }
+
+        [TestMethod]
+        public async Task Parse_TrailingBlankLines_And_NonUtf8Fallback_MatchUtf8()
+        {
+            string utf8File = Path.Combine(Path.GetTempPath(), $"grid_utf8_{Guid.NewGuid():N}.csv");
+            string utf16File = Path.Combine(Path.GetTempPath(), $"grid_utf16_{Guid.NewGuid():N}.csv");
+            try
+            {
+                var content = "# Header line\r\n-12.5,1.25e-3,100.0\r\n-0.005,invalid,42\r\n   \r\n\r\n";
+                File.WriteAllText(utf8File, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.WriteAllText(utf16File, content, new UnicodeEncoding(bigEndian: false, byteOrderMark: true));
+
+                using var pUtf8 = await GridCsvParser.CreateAsync(utf8File);
+                using var pUtf16 = await GridCsvParser.CreateAsync(utf16File);
+
+                foreach (var p in new[] { pUtf8, pUtf16 })
+                {
+                    p.XSize.Is(3);
+                    p.YSize.Is(2);
+                    p.Min.Is(-12.5);
+                    p.Max.Is(100.0);
+                    p.Data[0, 0].Is(-12.5);
+                    p.Data[1, 0].Is(1.25e-3);
+                    p.Data[2, 0].Is(100.0);
+                    p.Data[0, 1].Is(-0.005);
+                    Assert.IsTrue(double.IsNaN(p.Data[1, 1]));
+                    p.Data[2, 1].Is(42.0);
+                }
+            }
+            finally
+            {
+                if (File.Exists(utf8File)) File.Delete(utf8File);
+                if (File.Exists(utf16File)) File.Delete(utf16File);
             }
         }
     }

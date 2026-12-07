@@ -2,6 +2,7 @@
 using System.Buffers;
 using System.IO;
 using System.Reflection;
+using System.Text;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using CodeD;
@@ -154,6 +155,39 @@ namespace CodeD.Tests
             for (int i = 0; i < expected.Length; i++)
             {
                 Assert.AreEqual(expected[i], actual[i], $"Mismatch at index {i}");
+            }
+        }
+
+        [TestMethod]
+        public async Task XyzCsvParser_NonUtf8Fallback_PreservesMissingAsNaN_AndMatchesUtf8()
+        {
+            string utf8File = Path.Combine(Path.GetTempPath(), $"xyz_utf8_{Guid.NewGuid():N}.csv");
+            string utf16File = Path.Combine(Path.GetTempPath(), $"xyz_utf16_{Guid.NewGuid():N}.csv");
+            try
+            {
+                var content = "X,Y,Z\r\n0,0,10.0\r\n1,0,invalid\r\n0,1,20.0\r\n1,1,30.0\r\n   \r\n";
+                File.WriteAllText(utf8File, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.WriteAllText(utf16File, content, new UnicodeEncoding(bigEndian: false, byteOrderMark: true));
+
+                using var pUtf8 = await XyzCsvParser.CreateAsync(utf8File, zColNum: 3);
+                using var pUtf16 = await XyzCsvParser.CreateAsync(utf16File, zColNum: 3);
+
+                foreach (var p in new[] { pUtf8, pUtf16 })
+                {
+                    Assert.AreEqual(2, p.XSize);
+                    Assert.AreEqual(2, p.YSize);
+                    Assert.AreEqual(10.0, p.Min);
+                    Assert.AreEqual(30.0, p.Max);
+                    Assert.AreEqual(10.0, p.Data[0, 0]);
+                    Assert.IsTrue(double.IsNaN(p.Data[1, 0]), $"Expected NaN for invalid token, got {p.Data[1, 0]}");
+                    Assert.AreEqual(20.0, p.Data[0, 1]);
+                    Assert.AreEqual(30.0, p.Data[1, 1]);
+                }
+            }
+            finally
+            {
+                if (File.Exists(utf8File)) File.Delete(utf8File);
+                if (File.Exists(utf16File)) File.Delete(utf16File);
             }
         }
     }

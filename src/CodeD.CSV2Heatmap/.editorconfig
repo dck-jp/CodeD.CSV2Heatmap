@@ -1,0 +1,4 @@
+[*.cs]
+# Prevent silent NaN->0.0 data corruption when ignoring TryParse* return values
+# (a failed double.TryParse overwrites the out variable with 0.0).
+dotnet_diagnostic.CA1806.severity = error
