@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks>
@@ -8,12 +8,10 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     
-    <!-- Version Information -->
     <Version>1.2.0</Version>
     <AssemblyVersion>1.2.0.0</AssemblyVersion>
     <FileVersion>1.2.0.0</FileVersion>
     
-    <!-- Package Metadata -->
     <Authors>dck-jp</Authors>
     <Company>CodeD</Company>
     <Product>CodeD.CSV2Heatmap</Product>
@@ -28,11 +26,9 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageReleaseNotes>v1.2.0: Fixed ConvertMode log/ln mapping (log10 vs natural log); aligned README/USAGE/NuGet samples with shipped API; restored zero-allocation GridCsvParser/XyzCsvParser (row-major buffer, lazy Data, buffer extraction APIs). v1.1.0: Major performance improvements - SIMD vectorization, parallel processing, zero-allocation optimizations, color map caching, and ConvertMode-specific fast paths. Speed: +12-70% (Large +48%, XLarge +37%, Ln +70%). Memory: -63% to -99.7%. v1.0.2: Fixed deadlock issues. v1.0.1: Updated README. v1.0.0: Initial release.</PackageReleaseNotes>
     
-    <!-- Documentation -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
     
-    <!-- Build Settings -->
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
@@ -51,9 +47,4 @@
     <None Include="icon.png" Pack="true" PackagePath="\" />
     <None Include="..\..\NUGET_README.md" Pack="true" PackagePath="\README.md" />
   </ItemGroup>
-
-
-
-
-
 </Project>
