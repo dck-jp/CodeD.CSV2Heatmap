@@ -1,17 +1,16 @@
-﻿using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 using CodeD;
 using System;
 using System.Buffers;
 using System.IO;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 
 namespace CodeD.Tests
 {
-    [TestClass()]
-    public class ZMapParserTests
+    [TestClass]
+    public class GridCsvParserTests
     {
         [TestMethod]
         public async Task GridCsvParserTest1()
@@ -33,50 +32,103 @@ namespace CodeD.Tests
             p.Data[2, 1].Is(0.2);
         }
 
-        [TestMethod()]
+        [TestMethod]
         public async Task CreateRawDataTest1()
         {
             var filePath = TestHelpers.GetTestFilePath("grid_test1.csv");
             using var p = await GridCsvParser.CreateAsync(filePath);
-            var s = p.AsDynamic().CreateRawData(filePath) as string[];
-            s.Length.Is(1);
+            p.XSize.Is(3);
+            p.YSize.Is(1);
+            Assert.AreEqual(string.Empty, p.Header);
+            p.Data[0, 0].Is(0.1);
+            p.Data[1, 0].Is(0.1);
+            p.Data[2, 0].Is(0.1);
         }
 
-        [TestMethod()]
+        [TestMethod]
         public async Task CreateRawDataTest2()
         {
             var filePath = TestHelpers.GetTestFilePath("grid_test2.csv");
             using var p = await GridCsvParser.CreateAsync(filePath);
-            var s = p.AsDynamic().CreateRawData(filePath) as string[];
-            s.Length.Is(2);
+            p.XSize.Is(3);
+            p.YSize.Is(2);
+            Assert.AreEqual(string.Empty, p.Header);
+            p.Data[0, 0].Is(0.1);
+            p.Data[1, 0].Is(0.1);
+            p.Data[2, 0].Is(0.1);
+            p.Data[0, 1].Is(0.2);
+            p.Data[1, 1].Is(0.2);
+            p.Data[2, 1].Is(0.2);
         }
 
-        [TestMethod()]
+        [TestMethod]
         public async Task GetSplitCharTest1()
         {
-            var filePath = TestHelpers.GetTestFilePath("grid_test1.csv");
-            using var p = await GridCsvParser.CreateAsync(filePath);
-            var raw = p.AsDynamic().CreateRawData(filePath) as string[];
-            var s = p.AsDynamic().SplitHeader(raw) as string[];
-            s.Length.Is(1);
+            // カンマ・タブ・空白のいずれでも同じ格子が読めることを公開 API で検証する。
+            string[] contents =
+            {
+                "# mycol1,mycol2,mycol3\r\n1,2,3\r\n4,5,6\r\n",
+                "# mycol1\tmycol2\tmycol3\r\n1\t2\t3\r\n4\t5\t6\r\n",
+                "# mycol1 mycol2 mycol3\r\n1 2 3\r\n4 5 6\r\n",
+            };
+            foreach (var content in contents)
+            {
+                string tempFile = Path.Combine(Path.GetTempPath(), $"grid_test_{Guid.NewGuid():N}.csv");
+                try
+                {
+                    File.WriteAllText(tempFile, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                    using var p = await GridCsvParser.CreateAsync(tempFile);
+                    p.XSize.Is(3);
+                    p.YSize.Is(2);
+                    Assert.IsTrue(p.Header.Contains("mycol1"));
+                    p.Data[0, 0].Is(1.0);
+                    p.Data[1, 0].Is(2.0);
+                    p.Data[2, 0].Is(3.0);
+                    p.Data[0, 1].Is(4.0);
+                    p.Data[1, 1].Is(5.0);
+                    p.Data[2, 1].Is(6.0);
+                    p.Min.Is(1.0);
+                    p.Max.Is(6.0);
+                }
+                finally
+                {
+                    if (File.Exists(tempFile)) File.Delete(tempFile);
+                }
+            }
         }
 
-        [TestMethod()]
+        [TestMethod]
         public async Task GetSplitCharTest2()
         {
-            var filePath = TestHelpers.GetTestFilePath("grid_test2.csv");
-            using var p = await GridCsvParser.CreateAsync(filePath);
-            var raw = p.AsDynamic().CreateRawData(filePath) as string[];
-            var s = p.AsDynamic().SplitHeader(raw) as string[];
-            s.Length.Is(2);
+            string tempFile = Path.Combine(Path.GetTempPath(), $"grid_test_{Guid.NewGuid():N}.csv");
+            try
+            {
+                // ヘッダ行は本体に混ざらず、Header に入り、Data の先頭は数値本体の 1 行目になる。
+                var content = "# mycol1,mycol2,mycol3\r\n10,20,30\r\n40,50,60\r\n";
+                File.WriteAllText(tempFile, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+                using var p = await GridCsvParser.CreateAsync(tempFile);
+                p.XSize.Is(3);
+                p.YSize.Is(2);
+                Assert.IsTrue(p.Header.Contains("mycol1"));
+                Assert.IsTrue(p.Header.Contains("mycol3"));
+                p.Data[0, 0].Is(10.0);
+                p.Data[1, 0].Is(20.0);
+                p.Data[2, 0].Is(30.0);
+                p.Data[0, 1].Is(40.0);
+                p.Data[1, 1].Is(50.0);
+                p.Data[2, 1].Is(60.0);
+            }
+            finally
+            {
+                if (File.Exists(tempFile)) File.Delete(tempFile);
+            }
         }
 
         [TestMethod]
         public async Task GridSampleStarParsingTest()
         {
-            var assemblyLocation = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-            var root = Path.GetFullPath(Path.Combine(assemblyLocation, "..", "..", "..", "..", ".."));
-            var filePath = Path.Combine(root, "samples", "grid_sample_star.csv");
+            var filePath = TestHelpers.GetSampleFilePath("grid_sample_star.csv");
 
             using var p = await GridCsvParser.CreateAsync(filePath);
 
@@ -92,9 +144,7 @@ namespace CodeD.Tests
         [TestMethod]
         public async Task GetRowMajorBuffer_ZeroCopy_And_Extract_Constraints()
         {
-            var assemblyLocation = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-            var root = Path.GetFullPath(Path.Combine(assemblyLocation, "..", "..", "..", "..", ".."));
-            var filePath = Path.Combine(root, "samples", "grid_sample_star.csv");
+            var filePath = TestHelpers.GetSampleFilePath("grid_sample_star.csv");
 
             // Reference parser to materialize Data[,]
             using var refParser = await GridCsvParser.CreateAsync(filePath);
@@ -137,7 +187,7 @@ namespace CodeD.Tests
             }
         }
 
-[TestMethod]
+        [TestMethod]
         public async Task Parse_ScientificNotation_Negative_And_InvalidCellInBody()
         {
             string tempFile = Path.Combine(Path.GetTempPath(), $"grid_test_{Guid.NewGuid():N}.csv");
@@ -163,6 +213,83 @@ namespace CodeD.Tests
             {
                 if (File.Exists(tempFile)) File.Delete(tempFile);
             }
+        }
+
+        [TestMethod]
+        public async Task CreateAsync_InvalidFilePath_ThrowsBeforeFileAccess()
+        {
+#pragma warning disable IDISP005 // 例外検証用のラムダが返すタスクは生成されても破棄対象ではないため抑止する
+            await Assert.ThrowsExceptionAsync<ArgumentNullException>(() => GridCsvParser.CreateAsync(null));
+            await Assert.ThrowsExceptionAsync<ArgumentException>(() => GridCsvParser.CreateAsync(string.Empty));
+            await Assert.ThrowsExceptionAsync<ArgumentException>(() => GridCsvParser.CreateAsync("   "));
+#pragma warning restore IDISP005
+        }
+
+        [TestMethod]
+        public async Task CreateAsync_TrailingBlankLines_AreIgnored()
+        {
+            string tempFile = Path.Combine(Path.GetTempPath(), $"grid_test_{Guid.NewGuid():N}.csv");
+            try
+            {
+                var content = "# header\r\n1,2,3\r\n4,5,6\r\n\r\n   \r\n\t\r\n";
+                File.WriteAllText(tempFile, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+                using var p = await GridCsvParser.CreateAsync(tempFile);
+                p.XSize.Is(3);
+                p.YSize.Is(2);
+                Assert.IsTrue(p.Header.Contains("header"));
+                p.Data[0, 0].Is(1.0);
+                p.Data[1, 0].Is(2.0);
+                p.Data[2, 0].Is(3.0);
+                p.Data[0, 1].Is(4.0);
+                p.Data[1, 1].Is(5.0);
+                p.Data[2, 1].Is(6.0);
+            }
+            finally
+            {
+                if (File.Exists(tempFile)) File.Delete(tempFile);
+            }
+        }
+
+        [TestMethod]
+        public async Task CreateAsync_Utf16_TrailingBlankLines_AreIgnored()
+        {
+            string tempFile = Path.Combine(Path.GetTempPath(), $"grid_test_{Guid.NewGuid():N}.csv");
+            try
+            {
+                var content = "# header\r\n1,2,3\r\n4,5,6\r\n\r\n   \r\n";
+                File.WriteAllBytes(tempFile, Encoding.Unicode.GetBytes(content));
+
+                using var p = await GridCsvParser.CreateAsync(tempFile);
+                p.XSize.Is(3);
+                p.YSize.Is(2);
+                Assert.IsTrue(p.Header.Contains("header"));
+                p.Data[0, 0].Is(1.0);
+                p.Data[1, 0].Is(2.0);
+                p.Data[2, 0].Is(3.0);
+                p.Data[0, 1].Is(4.0);
+                p.Data[1, 1].Is(5.0);
+                p.Data[2, 1].Is(6.0);
+            }
+            finally
+            {
+                if (File.Exists(tempFile)) File.Delete(tempFile);
+            }
+        }
+
+        [TestMethod]
+        public async Task DisposedParser_ThrowsObjectDisposedException()
+        {
+#pragma warning disable IDISP005, IDISP016, IDISP017 // Dispose 済みインスタンスへのアクセスを検証するテストのため抑止する
+            var filePath = TestHelpers.GetTestFilePath("grid_test1.csv");
+            var p = await GridCsvParser.CreateAsync(filePath);
+            p.XSize.Is(3);
+            p.Dispose();
+
+            Assert.ThrowsException<ObjectDisposedException>(() => { var _ = p.Data; });
+            Assert.ThrowsException<ObjectDisposedException>(() => p.GetRowMajorBuffer());
+            Assert.ThrowsException<ObjectDisposedException>(() => p.ExtractRowMajorBuffer());
+#pragma warning restore IDISP005, IDISP016, IDISP017
         }
     }
 }

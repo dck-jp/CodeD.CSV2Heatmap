@@ -1,16 +1,12 @@
-﻿using System;
+using System;
 using System.Buffers;
-using System.Buffers.Text;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
-using System.Linq;
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Tasks;
-using UtfUnknown;
 #if NET8_0_OR_GREATER
+using System.Numerics;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 #endif
@@ -25,12 +21,7 @@ namespace CodeD
         private double[] _rowMajorBuffer;
         private bool _rowMajorBufferIsFromPool;
         private bool _rowMajorBufferWasExtracted;
-
-        private static readonly double[] Pow10Neg = new double[]
-        {
-            1.0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7,
-            1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15
-        };
+        private bool _disposed;
 
         /// <summary>
         /// Two-dimensional data array. Accessing this property allocates and copies
@@ -40,50 +31,48 @@ namespace CodeD
         {
             get
             {
-                if (_rowMajorBufferWasExtracted)
+                lock (_dataLock)
                 {
-                    throw new InvalidOperationException("Row-major buffer was extracted; Data[,] is not available. Create Data before extracting the buffer or use GetRowMajorBuffer/Create copy.");
-                }
-                if (_data == null)
-                {
-                    lock (_dataLock)
+                    if (_disposed)
                     {
-                        if (_data == null)
+                        throw new ObjectDisposedException(nameof(GridCsvParser));
+                    }
+                    if (_rowMajorBufferWasExtracted)
+                    {
+                        throw new InvalidOperationException("Row-major buffer was extracted; Data[,] is not available. Create Data before extracting the buffer or use GetRowMajorBuffer/Create copy.");
+                    }
+                    if (_data == null)
+                    {
+                        if (_rowMajorBuffer == null)
                         {
-                            if (_rowMajorBuffer == null)
+                            _data = new double[XSize, YSize];
+                        }
+                        else
+                        {
+                            var data2d = new double[XSize, YSize];
+                            int w = XSize;
+                            int h = YSize;
+                            var src = _rowMajorBuffer;
+                            for (int col = 0; col < w; col++)
                             {
-                                _data = new double[XSize, YSize];
+                                for (int row = 0; row < h; row++)
+                                {
+                                    data2d[col, row] = src[row * w + col];
+                                }
                             }
-                            else
+                            _data = data2d;
+                            if (_rowMajorBufferIsFromPool)
                             {
-                                var data2d = new double[XSize, YSize];
-                                int w = XSize;
-                                int h = YSize;
-                                var src = _rowMajorBuffer;
-                                for (int col = 0; col < w; col++)
-                                {
-                                    for (int row = 0; row < h; row++)
-                                    {
-                                        data2d[col, row] = src[row * w + col];
-                                    }
-                                }
-                                _data = data2d;
-                                if (_rowMajorBufferIsFromPool)
-                                {
-                                    ArrayPool<double>.Shared.Return(_rowMajorBuffer, clearArray: false);
-                                }
-                                _rowMajorBuffer = null;
-                                _rowMajorBufferIsFromPool = false;
+                                ArrayPool<double>.Shared.Return(_rowMajorBuffer, clearArray: false);
                             }
+                            _rowMajorBuffer = null;
+                            _rowMajorBufferIsFromPool = false;
                         }
                     }
+                    return _data;
                 }
-                return _data;
             }
-            private set => _data = value;
         }
-
-        private bool _disposed;
 
         public void Dispose()
         {
@@ -91,66 +80,113 @@ namespace CodeD
             GC.SuppressFinalize(this);
         }
 
+#pragma warning disable IDISP023 // _disposed must be marked atomically under lock even when disposing is false.
         protected virtual void Dispose(bool disposing)
         {
-            if (_disposed) return;
-            _disposed = true;
-            if (disposing && _rowMajorBuffer != null && _rowMajorBufferIsFromPool)
+            lock (_dataLock)
             {
-                ArrayPool<double>.Shared.Return(_rowMajorBuffer, clearArray: false);
-                _rowMajorBuffer = null;
-                _rowMajorBufferIsFromPool = false;
+                if (_disposed) return;
+                _disposed = true;
+                if (disposing && _rowMajorBuffer != null && _rowMajorBufferIsFromPool)
+                {
+                    ArrayPool<double>.Shared.Return(_rowMajorBuffer, clearArray: false);
+                    _rowMajorBuffer = null;
+                    _rowMajorBufferIsFromPool = false;
+                }
             }
         }
+#pragma warning restore IDISP023
 
         public ReadOnlyMemory<double> GetRowMajorBuffer(bool createIfMissing = false)
         {
-            if (_rowMajorBuffer != null) return new ReadOnlyMemory<double>(_rowMajorBuffer, 0, XSize * YSize);
-            if (!createIfMissing) return ReadOnlyMemory<double>.Empty;
-            if (_data == null) return ReadOnlyMemory<double>.Empty;
-
-            var pool = ArrayPool<double>.Shared;
-            var buf = pool.Rent(XSize * YSize);
-            int w = XSize;
-            int h = YSize;
-            for (int col = 0; col < w; col++)
+            lock (_dataLock)
             {
-                for (int row = 0; row < h; row++)
+                if (_disposed)
                 {
-                    buf[row * w + col] = _data[col, row];
+                    throw new ObjectDisposedException(nameof(GridCsvParser));
                 }
+                if (XSize == 0 || YSize == 0) return ReadOnlyMemory<double>.Empty;
+                if (_rowMajorBuffer != null) return new ReadOnlyMemory<double>(_rowMajorBuffer, 0, XSize * YSize);
+                if (!createIfMissing) return ReadOnlyMemory<double>.Empty;
+                if (_data == null) return ReadOnlyMemory<double>.Empty;
+
+                var pool = ArrayPool<double>.Shared;
+                double[] buf = null;
+                bool keepBuffer = false;
+                try
+                {
+                    buf = pool.Rent(XSize * YSize);
+                    int w = XSize;
+                    int h = YSize;
+                    for (int col = 0; col < w; col++)
+                    {
+                        for (int row = 0; row < h; row++)
+                        {
+                            buf[row * w + col] = _data[col, row];
+                        }
+                    }
+                    _rowMajorBuffer = buf;
+                    _rowMajorBufferIsFromPool = true;
+                    _rowMajorBufferWasExtracted = false;
+                    keepBuffer = true;
+                }
+                finally
+                {
+                    if (!keepBuffer && buf != null)
+                    {
+                        pool.Return(buf, clearArray: false);
+                    }
+                }
+                return new ReadOnlyMemory<double>(_rowMajorBuffer, 0, XSize * YSize);
             }
-            _rowMajorBuffer = buf;
-            _rowMajorBufferIsFromPool = true;
-            _rowMajorBufferWasExtracted = false;
-            return new ReadOnlyMemory<double>(_rowMajorBuffer, 0, w * h);
         }
 
         public double[] ExtractRowMajorBuffer(bool createIfMissing = false)
         {
-            if (_rowMajorBuffer == null)
+            lock (_dataLock)
             {
-                if (!createIfMissing) throw new InvalidOperationException("No row-major buffer available; call GetRowMajorBuffer(true) to create one or pass createIfMissing=true.");
-                if (_data == null) throw new InvalidOperationException("Data is not available to create a row-major buffer.");
-                var pool = ArrayPool<double>.Shared;
-                var buf = pool.Rent(XSize * YSize);
-                int w = XSize;
-                int h = YSize;
-                for (int col = 0; col < w; col++)
+                if (_disposed)
                 {
-                    for (int row = 0; row < h; row++)
+                    throw new ObjectDisposedException(nameof(GridCsvParser));
+                }
+                if (XSize == 0 || YSize == 0) return Array.Empty<double>();
+                if (_rowMajorBuffer == null)
+                {
+                    if (!createIfMissing) throw new InvalidOperationException("No row-major buffer available; call GetRowMajorBuffer(true) to create one or pass createIfMissing=true.");
+                    if (_data == null) throw new InvalidOperationException("Data is not available to create a row-major buffer.");
+                    var pool = ArrayPool<double>.Shared;
+                    double[] buf = null;
+                    bool keepBuffer = false;
+                    try
                     {
-                        buf[row * w + col] = _data[col, row];
+                        buf = pool.Rent(XSize * YSize);
+                        int w = XSize;
+                        int h = YSize;
+                        for (int col = 0; col < w; col++)
+                        {
+                            for (int row = 0; row < h; row++)
+                            {
+                                buf[row * w + col] = _data[col, row];
+                            }
+                        }
+                        _rowMajorBuffer = buf;
+                        _rowMajorBufferIsFromPool = true;
+                        keepBuffer = true;
+                    }
+                    finally
+                    {
+                        if (!keepBuffer && buf != null)
+                        {
+                            pool.Return(buf, clearArray: false);
+                        }
                     }
                 }
-                _rowMajorBuffer = buf;
-                _rowMajorBufferIsFromPool = true;
+                var ret = _rowMajorBuffer;
+                _rowMajorBuffer = null;
+                _rowMajorBufferIsFromPool = false;
+                _rowMajorBufferWasExtracted = true;
+                return ret;
             }
-            var ret = _rowMajorBuffer;
-            _rowMajorBuffer = null;
-            _rowMajorBufferIsFromPool = false;
-            _rowMajorBufferWasExtracted = true;
-            return ret;
         }
 
         public int XSize { get; private set; }
@@ -162,81 +198,19 @@ namespace CodeD
         {
         }
 
-        private delegate bool SpanTryParseDelegate(ReadOnlySpan<char> span, NumberStyles style, IFormatProvider provider, out double result);
-        private static readonly SpanTryParseDelegate TryParseSpanDelegate;
-
-        static GridCsvParser()
-        {
-            try
-            {
-                var readOnlySpanType = typeof(ReadOnlySpan<char>);
-                var method = typeof(double).GetMethod("TryParse", new Type[] { readOnlySpanType, typeof(NumberStyles), typeof(IFormatProvider), typeof(double).MakeByRefType() });
-                if (method != null)
-                {
-                    TryParseSpanDelegate = (SpanTryParseDelegate)Delegate.CreateDelegate(typeof(SpanTryParseDelegate), method);
-                }
-            }
-            catch
-            {
-                TryParseSpanDelegate = null;
-            }
-        }
-
         public static async Task<GridCsvParser> CreateAsync(string filename)
         {
+            if (filename == null)
+            {
+                throw new ArgumentNullException(nameof(filename));
+            }
+            if (string.IsNullOrWhiteSpace(filename))
+            {
+                throw new ArgumentException("Filename must not be empty or whitespace.", nameof(filename));
+            }
             var parser = new GridCsvParser();
             await parser.ParseZMapFileAsync(filename).ConfigureAwait(false);
             return parser;
-        }
-
-        private static Encoding DetectEncodingFast(Stream stream)
-        {
-            // Sample at most 64KB instead of reading the entire multi-MB file
-            long origPos = stream.Position;
-            int sampleSize = (int)Math.Min(65536L, stream.Length - origPos);
-            if (sampleSize <= 0) return Encoding.UTF8;
-
-            // Quick BOM check first
-            byte[] sample = ArrayPool<byte>.Shared.Rent(sampleSize);
-            try
-            {
-                int read = 0;
-                while (read < sampleSize)
-                {
-                    int n = stream.Read(sample, read, sampleSize - read);
-                    if (n == 0) break;
-                    read += n;
-                }
-                stream.Position = origPos;
-
-                if (read >= 3 && sample[0] == 0xEF && sample[1] == 0xBB && sample[2] == 0xBF)
-                    return Encoding.UTF8;
-
-                // Pure ASCII check (very common in numeric CSVs; avoids CharsetDetector state machine cost)
-                bool pureAscii = true;
-                for (int i = 0; i < read; i++)
-                {
-                    if (sample[i] >= 0x80) { pureAscii = false; break; }
-                }
-                if (pureAscii) return Encoding.UTF8;
-
-                using (var ms = new MemoryStream(sample, 0, read, writable: false))
-                {
-                    var result = CharsetDetector.DetectFromStream(ms);
-                    return result.Detected?.Encoding ?? Encoding.UTF8;
-                }
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(sample);
-            }
-        }
-
-        private static bool IsAsciiCompatibleSingleByteOrUtf8(Encoding encoding)
-        {
-            int cp = encoding.CodePage;
-            // UTF-8 (65001) and US-ASCII (20127) keep ASCII digits, '.', '-', '+', '\t', ',', ' ', '\r', '\n' identical in bytes
-            return cp == 65001 || cp == 20127;
         }
 
         private async Task ParseZMapFileAsync(string filename)
@@ -249,11 +223,15 @@ namespace CodeD
                     Header = string.Empty;
                     return;
                 }
+                if (fileLenLong > CsvParsingHelpers.MaxCsvFileBytes)
+                {
+                    throw new InvalidDataException($"CSV file exceeds the maximum supported size ({CsvParsingHelpers.MaxCsvFileBytes} bytes): {fileLenLong} bytes.");
+                }
 
-                Encoding encoding = DetectEncodingFast(fs);
+                Encoding encoding = CsvParsingHelpers.DetectEncodingFast(fs);
 
-                // Fast single-read UTF-8 / ASCII direct byte path(0x7FFFFFC7 = max byte[] length in .NET)
-                if (IsAsciiCompatibleSingleByteOrUtf8(encoding) && fileLenLong <= 0x7FFFFFC7L)
+                // Fast single-read UTF-8 / ASCII direct byte path
+                if (CsvParsingHelpers.IsAsciiCompatibleSingleByteOrUtf8(encoding))
                 {
                     int fileLen = (int)fileLenLong;
                     byte[] rawBytes = ArrayPool<byte>.Shared.Rent(fileLen);
@@ -279,10 +257,11 @@ namespace CodeD
                         ArrayPool<byte>.Shared.Return(rawBytes);
                     }
                 }
-            }
 
-            // Fallback path for non-UTF8 encodings (e.g. Shift_JIS / UTF-16)
-            await ParseNonUtf8FallbackAsync(filename).ConfigureAwait(false);
+                // Non-UTF-8 fallback reuses the open stream and the already detected encoding.
+                fs.Position = 0;
+                await ParseNonUtf8FallbackAsync(fs, encoding).ConfigureAwait(false);
+            }
         }
 
         private unsafe void ParseFromUtf8Bytes(byte[] rawBytes, int totalBytes, Encoding encoding)
@@ -293,7 +272,6 @@ namespace CodeD
                 pos = 3;
             }
 
-            // Trim trailing empty newline at EOF (consistent with StreamReader.ReadLine behavior)
             var headerBuilder = new StringBuilder();
             byte sep = (byte)',';
             int xSize = 0;
@@ -310,7 +288,7 @@ namespace CodeD
                 if (lineEnd > lineStart && rawBytes[lineEnd - 1] == (byte)'\r') lineEnd--;
 
                 ReadOnlySpan<byte> lineSpan = fullSpan.Slice(lineStart, lineEnd - lineStart);
-                if (ContainsStringUtf8(lineSpan))
+                if (CsvParsingHelpers.ContainsStringUtf8(lineSpan))
                 {
                     headerBuilder.Append(encoding.GetString(rawBytes, lineStart, lineEnd - lineStart));
                     headerBuilder.Append(Environment.NewLine);
@@ -319,8 +297,8 @@ namespace CodeD
                 }
 
                 bodyStartOffset = lineStart;
-                sep = GetSplitByte(lineSpan);
-                xSize = CountTokensUtf8(lineSpan, sep);
+                sep = CsvParsingHelpers.GetSplitByte(lineSpan);
+                xSize = CsvParsingHelpers.CountTokensUtf8(lineSpan, sep);
                 break;
             }
 
@@ -331,59 +309,19 @@ namespace CodeD
                 return;
             }
 
-            // Build row start/end offset list in a single SIMD pass over the in-memory byte buffer
             int estRows = Math.Max(16, (totalBytes - bodyStartOffset) / Math.Max(1, xSize * 2) + 8);
             int[] rowStarts = ArrayPool<int>.Shared.Rent(estRows);
-            int ySize = 0;
-
             try
             {
                 fixed (byte* pBase = rawBytes)
                 {
-                    rowStarts[ySize++] = bodyStartOffset;
-                    int idx = bodyStartOffset;
-
-#if NET8_0_OR_GREATER
-                    if (Avx2.IsSupported && totalBytes - idx >= 32)
-                    {
-                        Vector256<byte> nlVec = Vector256.Create((byte)'\n');
-                        for (; idx <= totalBytes - 32; idx += 32)
-                        {
-                            Vector256<byte> chunk = Avx.LoadVector256(pBase + idx);
-                            uint mask = (uint)Avx2.MoveMask(Avx2.CompareEqual(chunk, nlVec));
-                            while (mask != 0)
-                            {
-                                int bit = BitOperations.TrailingZeroCount(mask);
-                                int nextStart = idx + bit + 1;
-                                if (nextStart < totalBytes)
-                                {
-                                    if (ySize == rowStarts.Length) GrowIntBuffer(ref rowStarts);
-                                    rowStarts[ySize++] = nextStart;
-                                }
-                                mask &= mask - 1;
-                            }
-                        }
-                    }
-#endif
-                    for (; idx < totalBytes; idx++)
-                    {
-                        if (pBase[idx] == (byte)'\n' && idx + 1 < totalBytes)
-                        {
-                            if (ySize == rowStarts.Length) GrowIntBuffer(ref rowStarts);
-                            rowStarts[ySize++] = idx + 1;
-                        }
-                    }
-
-                    // Ignore a trailing empty line at the very end if present (e.g. "\n\r" or blank)
-                    while (ySize > 0)
-                    {
-                        int st = rowStarts[ySize - 1];
-                        int ed = (ySize < rowStarts.Length && false) ? 0 : totalBytes;
-                        if (st < ed) break;
-                        ySize--;
-                    }
+                    int ySize = CsvParsingHelpers.ScanLineStartsUtf8(pBase, totalBytes, bodyStartOffset, ref rowStarts);
 
                     if (ySize == 0) return;
+                    if ((long)xSize * ySize > CsvParsingHelpers.MaxGridCells)
+                    {
+                        throw new InvalidDataException($"CSV grid exceeds the maximum supported cell count ({CsvParsingHelpers.MaxGridCells}): {(long)xSize * ySize} cells.");
+                    }
 
                     XSize = xSize;
                     YSize = ySize;
@@ -407,7 +345,7 @@ namespace CodeD
                                 int workerCount = Math.Min(Environment.ProcessorCount, Math.Max(1, ySize / 16));
                                 if (workerCount <= 1)
                                 {
-                                    ParseRowRangeUtf8((byte*)bytesAddr, totalBytes, (int*)startsAddr, 0, ySize, xSize, sep, (double*)dstAddr, out double sMin, out double sMax);
+                                    ParseRowRangeUtf8((byte*)bytesAddr, totalBytes, (int*)startsAddr, 0, ySize, ySize, xSize, sep, (double*)dstAddr, out double sMin, out double sMax);
                                     Min = double.IsPositiveInfinity(sMin) ? double.NaN : sMin;
                                     Max = double.IsNegativeInfinity(sMax) ? double.NaN : sMax;
                                 }
@@ -428,7 +366,7 @@ namespace CodeD
                                             return;
                                         }
                                         // Local min/max stay in CPU registers inside ParseRowRangeUtf8 -> ZERO false sharing!
-                                        ParseRowRangeUtf8((byte*)bytesAddr, totalBytes, (int*)startsAddr, rStart, rEnd, xSize, sep, (double*)dstAddr, out double lMin, out double lMax);
+                                        ParseRowRangeUtf8((byte*)bytesAddr, totalBytes, (int*)startsAddr, rStart, rEnd, ySize, xSize, sep, (double*)dstAddr, out double lMin, out double lMax);
                                         workerMins[w] = lMin;
                                         workerMaxs[w] = lMax;
                                     });
@@ -446,7 +384,7 @@ namespace CodeD
                             }
                             else
                             {
-                                ParseRowRangeUtf8(pBase, totalBytes, pRowStarts, 0, ySize, xSize, sep, dstBase, out double sMin, out double sMax);
+                                ParseRowRangeUtf8(pBase, totalBytes, pRowStarts, 0, ySize, ySize, xSize, sep, dstBase, out double sMin, out double sMax);
                                 Min = double.IsPositiveInfinity(sMin) ? double.NaN : sMin;
                                 Max = double.IsNegativeInfinity(sMax) ? double.NaN : sMax;
                             }
@@ -471,20 +409,12 @@ namespace CodeD
             }
         }
 
-        private static void GrowIntBuffer(ref int[] buffer)
-        {
-            int[] next = ArrayPool<int>.Shared.Rent(buffer.Length * 2);
-            Buffer.BlockCopy(buffer, 0, next, 0, buffer.Length * sizeof(int));
-            ArrayPool<int>.Shared.Return(buffer);
-            buffer = next;
-        }
-
 #if NET8_0_OR_GREATER
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
 #endif
         private static unsafe void ParseRowRangeUtf8(
             byte* pBase, int totalBytes, int* rowStarts,
-            int rStart, int rEnd, int xSize, byte sep, double* dstBase,
+            int rStart, int rEnd, int totalRows, int xSize, byte sep, double* dstBase,
             out double outMin, out double outMax)
         {
             double localMin = double.PositiveInfinity;
@@ -498,9 +428,9 @@ namespace CodeD
             for (int r = rStart; r < rEnd; r++)
             {
                 int start = rowStarts[r];
-                // Next row starts right after '\n', so current line ends at nextStart - 1 (or totalBytes for last row)
-                // Note: r + 1 is valid whenever r < total YSize - 1, even across worker boundaries!
-                int end = (r + 1 < rEnd) ? (rowStarts[r + 1] - 1) : FindLineEnd(pBase, start, totalBytes);
+                // Next row starts right after '\n', so this line ends at nextStart - 1.
+                // Use totalRows (not the worker-local rEnd) so chunk-last rows still use the next row offset.
+                int end = (r + 1 < totalRows) ? (rowStarts[r + 1] - 1) : CsvParsingHelpers.FindLineEnd(pBase, start, totalBytes);
                 if (end > start && pBase[end - 1] == (byte)'\r') end--;
 
                 double* rowOut = dstBase + (long)r * xSize;
@@ -524,7 +454,7 @@ namespace CodeD
                             int tokLen = cur - tokStart;
                             if (tokLen > 0)
                             {
-                                if (FastTryParseDoubleUtf8(pBase + tokStart, tokLen, out double parsed) && !double.IsNaN(parsed))
+                                if (CsvParsingHelpers.FastTryParseDoubleUtf8(pBase + tokStart, tokLen, out double parsed) && !double.IsNaN(parsed))
                                 {
                                     rowOut[col] = parsed;
                                     if (parsed < localMin) localMin = parsed;
@@ -550,7 +480,7 @@ namespace CodeD
                             int tokLen = sepPos - tokBegin;
                             if (tokLen > 0)
                             {
-                                if (FastTryParseDoubleUtf8(pBase + tokBegin, tokLen, out double parsed) && !double.IsNaN(parsed))
+                                if (CsvParsingHelpers.FastTryParseDoubleUtf8(pBase + tokBegin, tokLen, out double parsed) && !double.IsNaN(parsed))
                                 {
                                     rowOut[col] = parsed;
                                     if (parsed < localMin) localMin = parsed;
@@ -578,7 +508,7 @@ namespace CodeD
                     int tokStart = cur;
                     while (cur < end && pBase[cur] != sep) cur++;
 
-                    if (FastTryParseDoubleUtf8(pBase + tokStart, cur - tokStart, out double parsed) && !double.IsNaN(parsed))
+                    if (CsvParsingHelpers.FastTryParseDoubleUtf8(pBase + tokStart, cur - tokStart, out double parsed) && !double.IsNaN(parsed))
                     {
                         rowOut[col] = parsed;
                         if (parsed < localMin) localMin = parsed;
@@ -602,159 +532,10 @@ namespace CodeD
             outMax = localMax;
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static unsafe int FindLineEnd(byte* pBase, int start, int totalBytes)
+        private async Task ParseNonUtf8FallbackAsync(Stream stream, Encoding encoding)
         {
-            var span = new ReadOnlySpan<byte>(pBase + start, totalBytes - start);
-            int nl = span.IndexOf((byte)'\n');
-            return nl >= 0 ? (start + nl) : totalBytes;
-        }
-
-        /// <summary>
-        /// Ultra-fast inline parser for standard integer and fixed-point ASCII tokens,
-        /// with exact fallback to Utf8Parser / double.TryParse for scientific notation or edge cases.
-        /// </summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static unsafe bool FastTryParseDoubleUtf8(byte* p, int len, out double result)
-        {
-            // Trim optional spaces around token (e.g. "0.1, 0.1, 0.1")
-            while (len > 0 && *p == (byte)' ') { p++; len--; }
-            while (len > 0 && p[len - 1] == (byte)' ') { len--; }
-
-            if (len <= 0)
-            {
-                result = 0;
-                return false;
-            }
-
-            int idx = 0;
-            bool neg = false;
-            byte first = p[0];
-            if (first == (byte)'-')
-            {
-                neg = true;
-                idx = 1;
-                if (len == 1) { result = 0; return false; }
-            }
-            else if (first == (byte)'+')
-            {
-                idx = 1;
-                if (len == 1) { result = 0; return false; }
-            }
-
-            ulong mantissa = 0;
-            int digits = 0;
-            int fracDigits = 0;
-            bool seenDot = false;
-
-            for (; idx < len; idx++)
-            {
-                byte ch = p[idx];
-                uint d = (uint)ch - '0';
-                if (d <= 9)
-                {
-                    mantissa = mantissa * 10 + d;
-                    digits++;
-                    if (seenDot) fracDigits++;
-                }
-                else if (ch == (byte)'.' && !seenDot)
-                {
-                    seenDot = true;
-                }
-                else
-                {
-                    return TryParseFallbackUtf8(new ReadOnlySpan<byte>(p, len), out result);
-                }
-            }
-
-            if (digits == 0)
-            {
-                result = 0;
-                return false;
-            }
-
-            if (digits <= 15 && fracDigits <= 15)
-            {
-                double val = fracDigits == 0 ? (double)mantissa : ((double)mantissa * Pow10Neg[fracDigits]);
-                result = neg ? -val : val;
-                return true;
-            }
-
-            return TryParseFallbackUtf8(new ReadOnlySpan<byte>(p, len), out result);
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static bool TryParseFallbackUtf8(ReadOnlySpan<byte> utf8Token, out double result)
-        {
-#if NET8_0_OR_GREATER
-            return double.TryParse(utf8Token, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out result);
-#else
-            if (Utf8Parser.TryParse(utf8Token, out result, out int consumed) && consumed == utf8Token.Length)
-            {
-                return true;
-            }
-            string s = Encoding.UTF8.GetString(utf8Token.ToArray());
-            return double.TryParse(s, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out result);
-#endif
-        }
-
-        private static bool ContainsStringUtf8(ReadOnlySpan<byte> lineSpan)
-        {
-            int i = 0;
-            bool foundToken = false;
-            unsafe
-            {
-                fixed (byte* p = lineSpan)
-                {
-                    int len = lineSpan.Length;
-                    while (i < len)
-                    {
-                        while (i < len && (p[i] == (byte)'\t' || p[i] == (byte)',' || p[i] == (byte)' ')) i++;
-                        if (i >= len) break;
-                        int start = i;
-                        while (i < len && p[i] != (byte)'\t' && p[i] != (byte)',' && p[i] != (byte)' ') i++;
-                        if (!FastTryParseDoubleUtf8(p + start, i - start, out _))
-                        {
-                            return true;
-                        }
-                        foundToken = true;
-                    }
-                }
-            }
-            return !foundToken;
-        }
-
-        private static byte GetSplitByte(ReadOnlySpan<byte> lineSpan)
-        {
-            if (lineSpan.IndexOf((byte)'\t') >= 0) return (byte)'\t';
-            if (lineSpan.IndexOf((byte)',') >= 0) return (byte)',';
-            return (byte)' ';
-        }
-
-        private static int CountTokensUtf8(ReadOnlySpan<byte> span, byte sep)
-        {
-            int count = 0;
-            int i = 0;
-            while (i < span.Length)
-            {
-                while (i < span.Length && span[i] == sep) i++;
-                if (i >= span.Length) break;
-                count++;
-                while (i < span.Length && span[i] != sep) i++;
-            }
-            return count;
-        }
-
-        private async Task ParseNonUtf8FallbackAsync(string filename)
-        {
-            Encoding encoding;
-            using (var fs = new FileStream(filename, FileMode.Open, FileAccess.Read, FileShare.Read))
-            {
-                encoding = DetectEncodingFast(fs);
-            }
-
             string text;
-            using (var sr = new StreamReader(filename, encoding, detectEncodingFromByteOrderMarks: true, bufferSize: 65536))
+            using (var sr = new StreamReader(stream, encoding, detectEncodingFromByteOrderMarks: true, bufferSize: 65536, leaveOpen: true))
             {
                 text = await sr.ReadToEndAsync().ConfigureAwait(false);
             }
@@ -778,114 +559,79 @@ namespace CodeD
                 if (!bodyStarted)
                 {
                     string line = text.Substring(pos, len);
-                    if (ContainsString(line))
+                    if (CsvParsingHelpers.ContainsString(line.AsSpan()))
                     {
                         headerLines.Add(line);
                         pos = nlPos < totalLen ? nlPos + 1 : totalLen;
                         continue;
                     }
                     bodyStarted = true;
-                    sep = GetSplitChar(line)[0];
-                    xSize = CountTokens(line.AsSpan(), new[] { sep });
+                    sep = CsvParsingHelpers.GetSplitChar(line.AsSpan());
+                    xSize = CsvParsingHelpers.CountTokens(line.AsSpan(), sep);
                 }
 
                 rowRanges.Add((pos, len));
                 pos = nlPos < totalLen ? nlPos + 1 : totalLen;
             }
 
-            SetHeader(headerLines);
+            // Exclude trailing blank-only lines, matching the UTF-8 path.
+            while (rowRanges.Count > 0)
+            {
+                var last = rowRanges[rowRanges.Count - 1];
+                if (!CsvParsingHelpers.IsBlankSpan(text.AsSpan(last.start, last.length))) break;
+                rowRanges.RemoveAt(rowRanges.Count - 1);
+            }
+
+            Header = CsvParsingHelpers.BuildHeaderString(headerLines);
             if (rowRanges.Count == 0 || xSize == 0) return;
+            if ((long)xSize * rowRanges.Count > CsvParsingHelpers.MaxGridCells)
+            {
+                throw new InvalidDataException($"CSV grid exceeds the maximum supported cell count ({CsvParsingHelpers.MaxGridCells}): {(long)xSize * rowRanges.Count} cells.");
+            }
 
             XSize = xSize;
             YSize = rowRanges.Count;
             var pool = ArrayPool<double>.Shared;
-            var rented = pool.Rent(XSize * YSize);
-            char[] sepArr = new[] { sep };
-
-            double localMin = double.PositiveInfinity;
-            double localMax = double.NegativeInfinity;
-            for (int r = 0; r < YSize; r++)
+            double[] rented = null;
+            bool keepBuffer = false;
+            try
             {
-                var (st, ln) = rowRanges[r];
-                ParseTokensToRow(text.AsSpan(st, ln), sepArr, r, rented, XSize, ref localMin, ref localMax);
+                rented = pool.Rent(XSize * YSize);
+                double localMin = double.PositiveInfinity;
+                double localMax = double.NegativeInfinity;
+                for (int r = 0; r < YSize; r++)
+                {
+                    var (st, ln) = rowRanges[r];
+                    ParseTokensToRow(text.AsSpan(st, ln), sep, r, rented, XSize, ref localMin, ref localMax);
+                }
+
+                _rowMajorBuffer = rented;
+                _rowMajorBufferIsFromPool = true;
+                keepBuffer = true;
+                Min = double.IsPositiveInfinity(localMin) ? double.NaN : localMin;
+                Max = double.IsNegativeInfinity(localMax) ? double.NaN : localMax;
             }
-
-            _rowMajorBuffer = rented;
-            _rowMajorBufferIsFromPool = true;
-            Min = double.IsPositiveInfinity(localMin) ? double.NaN : localMin;
-            Max = double.IsNegativeInfinity(localMax) ? double.NaN : localMax;
-        }
-
-        #region Legacy / Reflection Test Compatibility Helpers
-
-        private string[] CreateRawData(string filename)
-        {
-            Encoding encoding;
-            using (var fs = new FileStream(filename, FileMode.Open, FileAccess.Read, FileShare.Read))
+            finally
             {
-                encoding = DetectEncodingFast(fs);
+                if (!keepBuffer && rented != null)
+                {
+                    pool.Return(rented, clearArray: false);
+                }
             }
-
-            var rawDataLines = File.ReadAllLines(filename, encoding);
-            if (rawDataLines.Length > 0 && rawDataLines[rawDataLines.Length - 1] == "")
-            {
-                Array.Resize(ref rawDataLines, rawDataLines.Length - 1);
-            }
-            return rawDataLines;
         }
 
-        private char[] GetSplitChar(string line1)
-        {
-            if (line1.Contains("\t")) return new[] { '\t' };
-            if (line1.Contains(",")) return new[] { ',' };
-            return new[] { ' ' };
-        }
-
-        private static int CountTokens(ReadOnlySpan<char> span, char[] separators)
-        {
-            int count = 0;
-            int i = 0;
-            while (i < span.Length)
-            {
-                while (i < span.Length && IsSeparator(span[i], separators)) i++;
-                if (i >= span.Length) break;
-                count++;
-                while (i < span.Length && !IsSeparator(span[i], separators)) i++;
-            }
-            return count;
-        }
-
-        private static bool IsSeparator(char c, char[] separators)
-        {
-            for (int i = 0; i < separators.Length; i++) if (c == separators[i]) return true;
-            return false;
-        }
-
-        private static bool TryParseToken(ReadOnlySpan<char> tokenSpan, out double parsed)
-        {
-#if NET8_0_OR_GREATER
-            return double.TryParse(tokenSpan, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out parsed);
-#else
-            if (TryParseSpanDelegate != null)
-            {
-                return TryParseSpanDelegate(tokenSpan, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out parsed);
-            }
-            return double.TryParse(tokenSpan.ToString(), NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out parsed);
-#endif
-        }
-
-        private static void ParseTokensToRow(ReadOnlySpan<char> span, char[] separators, int rowIndex, double[] buffer, int xSize, ref double localMin, ref double localMax)
+        private static void ParseTokensToRow(ReadOnlySpan<char> span, char separator, int rowIndex, double[] buffer, int xSize, ref double localMin, ref double localMax)
         {
             int i = 0;
             int col = 0;
             while (i < span.Length && col < xSize)
             {
-                while (i < span.Length && IsSeparator(span[i], separators)) i++;
+                while (i < span.Length && span[i] == separator) i++;
                 if (i >= span.Length) break;
                 int start = i;
-                while (i < span.Length && !IsSeparator(span[i], separators)) i++;
+                while (i < span.Length && span[i] != separator) i++;
                 var tokenSpan = span.Slice(start, i - start);
-                if (TryParseToken(tokenSpan, out double parsed) && !double.IsNaN(parsed))
+                if (CsvParsingHelpers.TryParseToken(tokenSpan, out double parsed) && !double.IsNaN(parsed))
                 {
                     buffer[rowIndex * xSize + col] = parsed;
                     if (parsed < localMin) localMin = parsed;
@@ -899,63 +645,5 @@ namespace CodeD
             }
             for (; col < xSize; col++) buffer[rowIndex * xSize + col] = double.NaN;
         }
-
-        private string[] SplitHeader(string[] data)
-        {
-            var bodyDataBeginLine = SearchBodyBeginLine(data);
-            if (bodyDataBeginLine == -1)
-            {
-                SetHeader(data.ToList());
-                return Array.Empty<string>();
-            }
-            SetHeader(data.Take(bodyDataBeginLine - 1).ToList());
-            return data.Skip(bodyDataBeginLine - 1).ToArray();
-        }
-
-        private int SearchBodyBeginLine(string[] data)
-        {
-            int i = 0;
-            while (ContainsString(data[i]))
-            {
-                if (i == data.Length - 1)
-                {
-                    i = -1;
-                    break;
-                }
-                i++;
-            }
-            return i;
-        }
-
-        private void SetHeader(List<string> headerData)
-        {
-            var sb = new StringBuilder();
-            for (int i = 0; i < headerData.Count; i++)
-            {
-                sb.AppendLine(headerData[i]);
-            }
-            Header = sb.ToString();
-        }
-
-        private bool ContainsString(string v)
-        {
-            var separators = new char[] { '\t', ',', ' ' };
-            var span = v.AsSpan();
-            int i = 0;
-            bool foundToken = false;
-            while (i < span.Length)
-            {
-                while (i < span.Length && IsSeparator(span[i], separators)) i++;
-                if (i >= span.Length) break;
-                int start = i;
-                while (i < span.Length && !IsSeparator(span[i], separators)) i++;
-                var token = span.Slice(start, i - start);
-                if (!TryParseToken(token, out _)) return true;
-                foundToken = true;
-            }
-            return !foundToken;
-        }
-
-        #endregion
     }
 }

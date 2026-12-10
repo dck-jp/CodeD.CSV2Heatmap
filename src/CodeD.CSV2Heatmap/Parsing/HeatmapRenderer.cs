@@ -1,11 +1,11 @@
-﻿using System;
+using System;
 using System.Buffers;
 using System.Globalization;
 using System.IO;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using SkiaSharp;
 #if NET8_0_OR_GREATER
@@ -16,7 +16,6 @@ using System.Runtime.Intrinsics.X86;
 namespace CodeD
 {
     /// <summary>
-    /// HeatmapRenderer class
     /// (Two-dimensional array data visualization and simple image processing class)
     /// </summary>
     public class HeatmapRenderer : IDisposable
@@ -47,35 +46,43 @@ namespace CodeD
         private bool _rowMajorBufferFromPool;
         private bool _hasCachedRange;
         private bool _disposed;
+        private int _activeUsers;
 
         public double[,] Data
         {
             get
             {
-                if (_data == null && _rowMajorBuffer != null)
+                EnterOperation();
+                try
                 {
-                    lock (_dataLock)
+                    if (_data == null && _rowMajorBuffer != null)
                     {
-                        if (_data == null && _rowMajorBuffer != null)
+                        lock (_dataLock)
                         {
-                            var d = new double[XSize, YSize];
-                            int w = XSize;
-                            int h = YSize;
-                            var src = _rowMajorBuffer;
-                            for (int col = 0; col < w; col++)
+                            if (_data == null && _rowMajorBuffer != null)
                             {
-                                for (int row = 0; row < h; row++)
+                                var d = new double[XSize, YSize];
+                                int w = XSize;
+                                int h = YSize;
+                                var src = _rowMajorBuffer;
+                                for (int col = 0; col < w; col++)
                                 {
-                                    d[col, row] = src[row * w + col];
+                                    for (int row = 0; row < h; row++)
+                                    {
+                                        d[col, row] = src[row * w + col];
+                                    }
                                 }
+                                _data = d;
                             }
-                            _data = d;
                         }
                     }
+                    return _data;
                 }
-                return _data;
+                finally
+                {
+                    ExitOperation();
+                }
             }
-            private set => _data = value;
         }
 
         public string Header { get; private set; }
@@ -84,11 +91,16 @@ namespace CodeD
 
         public HeatmapRenderer(double[,] data, double pixelSize = 0, string header = "")
         {
+            if (data == null) throw new ArgumentNullException(nameof(data));
+            if (pixelSize < 0 || double.IsNaN(pixelSize) || double.IsInfinity(pixelSize))
+                throw new ArgumentOutOfRangeException(nameof(pixelSize));
+            if ((long)data.GetLength(0) * data.GetLength(1) > int.MaxValue)
+                throw new ArgumentException("Data size exceeds the maximum supported number of elements.", nameof(data));
             _data = data;
             XSize = data.GetLength(0);
             YSize = data.GetLength(1);
             PixelSize = pixelSize;
-            Header = header;
+            Header = header ?? string.Empty;
             EnablesOutOfRangeColor = false;
             _hasCachedRange = false;
         }
@@ -103,24 +115,61 @@ namespace CodeD
             GC.SuppressFinalize(this);
         }
 
-        protected virtual void Dispose(bool disposing)
+        private void EnterOperation()
         {
-            if (_disposed) return;
-            _disposed = true;
-            if (disposing)
+            lock (_dataLock)
             {
-                var buf = _rowMajorBuffer;
-                if (buf != null && _rowMajorBufferFromPool)
+                if (_disposed) throw new ObjectDisposedException(nameof(HeatmapRenderer));
+                _activeUsers++;
+            }
+        }
+
+        private void ExitOperation()
+        {
+            lock (_dataLock)
+            {
+                _activeUsers--;
+                if (_disposed && _activeUsers == 0)
                 {
-                    _rowMajorBuffer = null;
-                    _rowMajorBufferFromPool = false;
-                    ArrayPool<double>.Shared.Return(buf, clearArray: false);
+                    var buf = _rowMajorBuffer;
+                    if (buf != null && _rowMajorBufferFromPool)
+                    {
+                        _rowMajorBuffer = null;
+                        _rowMajorBufferFromPool = false;
+                        ArrayPool<double>.Shared.Return(buf, clearArray: false);
+                    }
                 }
             }
         }
 
+#pragma warning disable IDISP023 // _disposed must be marked atomically under lock even when disposing is false.
+        protected virtual void Dispose(bool disposing)
+        {
+            lock (_dataLock)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                if (disposing && _activeUsers == 0)
+                {
+                    var buf = _rowMajorBuffer;
+                    if (buf != null && _rowMajorBufferFromPool)
+                    {
+                        _rowMajorBuffer = null;
+                        _rowMajorBufferFromPool = false;
+                        ArrayPool<double>.Shared.Return(buf, clearArray: false);
+                    }
+                }
+            }
+        }
+#pragma warning restore IDISP023
+
         public static async Task<HeatmapRenderer> CreateAsync(string filename, double pixelSize = 0)
         {
+            if (filename == null) throw new ArgumentNullException(nameof(filename));
+            if (string.IsNullOrWhiteSpace(filename))
+                throw new ArgumentException("Filename must not be empty or whitespace.", nameof(filename));
+            if (pixelSize < 0 || double.IsNaN(pixelSize) || double.IsInfinity(pixelSize))
+                throw new ArgumentOutOfRangeException(nameof(pixelSize));
             var renderer = new HeatmapRenderer();
             await renderer.InitializeAsync(filename, pixelSize).ConfigureAwait(false);
             return renderer;
@@ -135,7 +184,7 @@ namespace CodeD
                 YSize = parser.YSize;
                 Max = parser.Max;
                 Min = parser.Min;
-                _hasCachedRange = !double.IsNaN(Min) && !double.IsNaN(Max);
+                _hasCachedRange = XSize > 0 && YSize > 0;
                 PixelSize = pixelSize;
                 EnablesOutOfRangeColor = false;
 
@@ -154,7 +203,7 @@ namespace CodeD
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private unsafe void GetDataRange(out double minValue, out double maxValue)
         {
-            if (_hasCachedRange)
+            if (Volatile.Read(ref _hasCachedRange))
             {
                 minValue = Min;
                 maxValue = Max;
@@ -162,25 +211,42 @@ namespace CodeD
             }
 
             int total = XSize * YSize;
+            double computedMin;
+            double computedMax;
             if (total == 0)
             {
-                minValue = double.NaN;
-                maxValue = double.NaN;
-                return;
+                computedMin = double.NaN;
+                computedMax = double.NaN;
             }
-
-            if (_rowMajorBuffer != null)
+            else if (_rowMajorBuffer != null)
             {
                 fixed (double* ptr = _rowMajorBuffer)
                 {
-                    ComputeRangePtr(ptr, total, out minValue, out maxValue);
+                    ComputeRangePtr(ptr, total, out computedMin, out computedMax);
                 }
             }
             else
             {
                 fixed (double* ptr = &_data[0, 0])
                 {
-                    ComputeRangePtr(ptr, total, out minValue, out maxValue);
+                    ComputeRangePtr(ptr, total, out computedMin, out computedMax);
+                }
+            }
+
+            lock (_dataLock)
+            {
+                if (!Volatile.Read(ref _hasCachedRange))
+                {
+                    Min = computedMin;
+                    Max = computedMax;
+                    Volatile.Write(ref _hasCachedRange, true);
+                    minValue = computedMin;
+                    maxValue = computedMax;
+                }
+                else
+                {
+                    minValue = Min;
+                    maxValue = Max;
                 }
             }
         }
@@ -189,14 +255,14 @@ namespace CodeD
         private static unsafe void ComputeRangePtr(double* ptr, int length, out double minValue, out double maxValue)
         {
             int i = 0;
-            double minScalar = double.MaxValue;
-            double maxScalar = double.MinValue;
+            double minScalar = double.PositiveInfinity;
+            double maxScalar = double.NegativeInfinity;
 
 #if NET8_0_OR_GREATER
             if (Avx.IsSupported && length >= 8)
             {
-                Vector256<double> vMin = Vector256.Create(double.MaxValue);
-                Vector256<double> vMax = Vector256.Create(double.MinValue);
+                Vector256<double> vMin = Vector256.Create(double.PositiveInfinity);
+                Vector256<double> vMax = Vector256.Create(double.NegativeInfinity);
                 for (; i <= length - 4; i += 4)
                 {
                     Vector256<double> v = Avx.LoadVector256(ptr + i);
@@ -219,64 +285,83 @@ namespace CodeD
                 if (v < minScalar) minScalar = v;
                 if (v > maxScalar) maxScalar = v;
             }
-            minValue = minScalar;
-            maxValue = maxScalar;
+            if (minScalar > maxScalar)
+            {
+                minValue = double.NaN;
+                maxValue = double.NaN;
+            }
+            else
+            {
+                minValue = minScalar;
+                maxValue = maxScalar;
+            }
         }
 
         public SKBitmap ToBitmap(double? min = null, double? max = null, ColorMode colorMode = ColorMode.Rainbow, ConvertMode convertMode = ConvertMode.None)
         {
-            uint[] packed = GetPackedColorMap(colorMode);
-
-            double minVal;
-            double maxVal;
-            if (min.HasValue && max.HasValue)
-            {
-                minVal = min.Value;
-                maxVal = max.Value;
-            }
-            else
-            {
-                GetDataRange(out minVal, out maxVal);
-                if (min.HasValue) minVal = min.Value;
-                if (max.HasValue) maxVal = max.Value;
-            }
-
+            EnterOperation();
             try
             {
-                if (EnablesOutOfRangeColor)
+                uint[] packed = GetPackedColorMap(colorMode);
+
+                double minVal;
+                double maxVal;
+                if (min.HasValue && max.HasValue)
                 {
-                    return CreateBitmapWithOutOfRangeColor(minVal, maxVal, convertMode, packed);
+                    minVal = min.Value;
+                    maxVal = max.Value;
+                }
+                else
+                {
+                    GetDataRange(out minVal, out maxVal);
+                    if (min.HasValue) minVal = min.Value;
+                    if (max.HasValue) maxVal = max.Value;
                 }
 
-                var bitmap = new SKBitmap(XSize, YSize, SKColorType.Rgba8888, SKAlphaType.Opaque);
                 try
                 {
-                    if (XSize == 0 || YSize == 0) return bitmap;
-
-                    if (_rowMajorBuffer != null)
+                    if (EnablesOutOfRangeColor)
                     {
-                        ProcessBitmapRowMajor(bitmap, _rowMajorBuffer, minVal, maxVal, convertMode, packed);
-                    }
-                    else if (Vector.IsHardwareAccelerated && (XSize * YSize) >= 16)
-                    {
-                        ProcessBitmapColMajorOptimized(bitmap, minVal, maxVal, convertMode, packed);
-                    }
-                    else
-                    {
-                        ProcessBitmapScalar(bitmap, minVal, maxVal, convertMode, packed);
+                        return CreateBitmapWithOutOfRangeColor(minVal, maxVal, convertMode, packed);
                     }
 
-                    return bitmap;
+                    var bitmap = new SKBitmap(XSize, YSize, SKColorType.Rgba8888, SKAlphaType.Opaque);
+                    try
+                    {
+                        if (XSize == 0 || YSize == 0) return bitmap;
+
+                        if (XSize > 0 && YSize > 0 && bitmap.GetPixels() == IntPtr.Zero)
+                            throw new InvalidOperationException("SKBitmap pixel buffer is unavailable.");
+
+                        if (_rowMajorBuffer != null)
+                        {
+                            ProcessBitmapRowMajor(bitmap, _rowMajorBuffer, minVal, maxVal, convertMode, packed);
+                        }
+                        else if (Vector.IsHardwareAccelerated && (XSize * YSize) >= 16)
+                        {
+                            ProcessBitmapColMajorOptimized(bitmap, minVal, maxVal, convertMode, packed);
+                        }
+                        else
+                        {
+                            ProcessBitmapScalar(bitmap, minVal, maxVal, convertMode, packed);
+                        }
+
+                        return bitmap;
+                    }
+                    catch
+                    {
+                        bitmap.Dispose();
+                        throw;
+                    }
                 }
-                catch
+                catch (Exception e)
                 {
-                    bitmap.Dispose();
-                    throw;
+                    throw new ApplicationException($"Cannot create Bitmap: {e.Message}", e);
                 }
             }
-            catch (Exception e)
+            finally
             {
-                throw new ApplicationException("Cannot create Bitmap" + Environment.NewLine + e.Source + e.StackTrace);
+                ExitOperation();
             }
         }
 
@@ -286,45 +371,81 @@ namespace CodeD
             switch (colorMode)
             {
                 case ColorMode.Rainbow:
-                    return _rainbowPackedCache ??= BuildRainbowPacked();
+                {
+                    var cached = Volatile.Read(ref _rainbowPackedCache);
+                    if (cached != null) return cached;
+                    var built = BuildRainbowPacked();
+                    var winner = Interlocked.CompareExchange(ref _rainbowPackedCache, built, null);
+                    return winner ?? built;
+                }
                 case ColorMode.Monochorome:
-                    return _monochromePackedCache ??= BuildMonochromePacked();
+                {
+                    var cached = Volatile.Read(ref _monochromePackedCache);
+                    if (cached != null) return cached;
+                    var built = BuildMonochromePacked();
+                    var winner = Interlocked.CompareExchange(ref _monochromePackedCache, built, null);
+                    return winner ?? built;
+                }
                 case ColorMode.BlackPurpleWhite:
-                    return _blackPurpleWhitePackedCache ??= BuildBlackPurpleWhitePacked();
+                {
+                    var cached = Volatile.Read(ref _blackPurpleWhitePackedCache);
+                    if (cached != null) return cached;
+                    var built = BuildBlackPurpleWhitePacked();
+                    var winner = Interlocked.CompareExchange(ref _blackPurpleWhitePackedCache, built, null);
+                    return winner ?? built;
+                }
                 default:
                     throw new ApplicationException("Illegal ColorMode");
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static uint PackRgba(byte r, byte g, byte b, byte a = 255)
+        {
+            return (uint)((a << 24) | (b << 16) | (g << 8) | r);
+        }
+
         private static uint[] BuildRainbowPacked()
         {
-            var colors = new SKColor[765];
-            SetRainbowColors(ref colors);
-            return BuildPackedColors(colors);
+            var packed = new uint[765];
+            for (int i = 0; i < 255; i++)
+            {
+                packed[i] = PackRgba(0, (byte)i, 255);
+            }
+            for (int i = 255; i < 510; i++)
+            {
+                packed[i] = PackRgba((byte)(i - 255), 255, (byte)(510 - i));
+            }
+            for (int i = 510; i < 765; i++)
+            {
+                packed[i] = PackRgba(255, (byte)(765 - i), 0);
+            }
+            return packed;
         }
 
         private static uint[] BuildMonochromePacked()
         {
-            var colors = new SKColor[765];
-            SetMonochromeColors(ref colors);
-            return BuildPackedColors(colors);
+            var packed = new uint[765];
+            for (int i = 0; i < 765; i++)
+            {
+                int visibility = (i + 1) / 3;
+                packed[i] = PackRgba((byte)visibility, (byte)visibility, (byte)visibility);
+            }
+            return packed;
         }
 
         private static uint[] BuildBlackPurpleWhitePacked()
         {
-            var colors = new SKColor[765];
-            SetBlackPurpleWhiteColors(ref colors);
-            return BuildPackedColors(colors);
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static uint[] BuildPackedColors(SKColor[] source)
-        {
-            var packed = new uint[source.Length];
-            for (int i = 0; i < source.Length; i++)
+            var packed = new uint[765];
+            for (int i = 0; i < 510; i++)
             {
-                var c = source[i];
-                packed[i] = (uint)((c.Alpha << 24) | (c.Blue << 16) | (c.Green << 8) | c.Red);
+                int visibility = (i + 1) / 2;
+                packed[i] = PackRgba((byte)(visibility / 2), 0, (byte)visibility);
+            }
+            for (int i = 510; i < 765; i++)
+            {
+                int visibility = i - 510;
+                packed[i] = PackRgba(255, (byte)visibility, 255);
             }
             return packed;
         }
@@ -415,6 +536,34 @@ namespace CodeD
         }
 #endif
 
+        private readonly struct ColorScaleParams
+        {
+            public readonly double Range;
+            public readonly double Scale;
+            public readonly double InvScaleLn;
+            public readonly double InvScaleLog10;
+            public readonly double LogOffset;
+
+            private ColorScaleParams(double range, double scale, double invScaleLn, double invScaleLog10, double logOffset)
+            {
+                Range = range;
+                Scale = scale;
+                InvScaleLn = invScaleLn;
+                InvScaleLog10 = invScaleLog10;
+                LogOffset = logOffset;
+            }
+
+            public static ColorScaleParams From(double min, double max)
+            {
+                double range = max - min;
+                double scale = !double.IsNaN(range) && range != 0.0 ? 764.0 / range : 0.0;
+                double invScaleLn = range > 0.0 ? 764.0 / Math.Log(range) : 0.0;
+                double invScaleLog10 = range > 0.0 ? 764.0 / Math.Log10(range) : 0.0;
+                double logOffset = -min + double.Epsilon;
+                return new ColorScaleParams(range, scale, invScaleLn, invScaleLog10, logOffset);
+            }
+        }
+
         /// <summary>
         /// Zero-transpose direct contiguous rendering when backed by a row-major buffer (CreateAsync path)
         /// </summary>
@@ -422,12 +571,11 @@ namespace CodeD
         {
             int width = XSize;
             int height = YSize;
-            int totalPixels = width * height;
-            double range = max - min;
-            double scale = range != 0.0 ? 764.0 / range : 0.0;
-            double invScaleLn = range > 0.0 ? 764.0 / Math.Log(range) : 0.0;
-            double invScaleLog10 = range > 0.0 ? 764.0 / Math.Log10(range) : 0.0;
-            double logOffset = -min + double.Epsilon;
+            var colorScale = ColorScaleParams.From(min, max);
+            double scale = colorScale.Scale;
+            double invScaleLn = colorScale.InvScaleLn;
+            double invScaleLog10 = colorScale.InvScaleLog10;
+            double logOffset = colorScale.LogOffset;
 
             var pixelPtr = (uint*)bitmap.GetPixels().ToPointer();
             int stride = bitmap.RowBytes >> 2;
@@ -498,7 +646,7 @@ namespace CodeD
                     }
                 }
 
-                if (totalPixels >= ParallelPixelThreshold)
+                if ((long)width * height >= ParallelPixelThreshold)
                 {
                     const int RowBlock = 32;
                     int blocks = (height + RowBlock - 1) / RowBlock;
@@ -558,12 +706,11 @@ namespace CodeD
         {
             int width = XSize;
             int height = YSize;
-            int totalPixels = width * height;
-            double range = max - min;
-            double scale = range != 0.0 ? 764.0 / range : 0.0;
-            double invScaleLn = range > 0.0 ? 764.0 / Math.Log(range) : 0.0;
-            double invScaleLog10 = range > 0.0 ? 764.0 / Math.Log10(range) : 0.0;
-            double logOffset = -min + double.Epsilon;
+            var colorScale = ColorScaleParams.From(min, max);
+            double scale = colorScale.Scale;
+            double invScaleLn = colorScale.InvScaleLn;
+            double invScaleLog10 = colorScale.InvScaleLog10;
+            double logOffset = colorScale.LogOffset;
 
             var pixelPtr = (uint*)bitmap.GetPixels().ToPointer();
             int stride = bitmap.RowBytes >> 2;
@@ -667,7 +814,6 @@ namespace CodeD
                         return;
                     }
 #endif
-                    // netstandard2.0 Vector<double> fallback
                     var maxIdxV = new Vector<double>(764.0);
                     var zeroV = Vector<double>.Zero;
                     var scaleV = new Vector<double>(scale);
@@ -685,7 +831,9 @@ namespace CodeD
                                 vec = Vector.Min(Vector.Max((vec - minV) * scaleV, zeroV), maxIdxV);
                                 for (int v = 0; v < VectorSize; v++)
                                 {
-                                    pDst[(long)(y + v) * stride + x] = pTable[(int)vec[v]];
+                                    int idx = (int)vec[v];
+                                    if ((uint)idx > 764u) idx = idx < 0 ? 0 : 764;
+                                    pDst[(long)(y + v) * stride + x] = pTable[idx];
                                 }
                             }
                         }
@@ -696,7 +844,7 @@ namespace CodeD
                     }
                 }
 
-                if (totalPixels >= ParallelPixelThreshold)
+                if ((long)width * height >= ParallelPixelThreshold)
                 {
                     const int XTile = 32; // 32 * 4B = 128B (2 full cache lines -> zero false sharing)
                     const int YTile = 256;
@@ -743,16 +891,19 @@ namespace CodeD
             var bitmap = new SKBitmap(XSize, YSize, SKColorType.Rgba8888, SKAlphaType.Opaque);
             try
             {
+                if (XSize > 0 && YSize > 0 && bitmap.GetPixels() == IntPtr.Zero)
+                    throw new InvalidOperationException("SKBitmap pixel buffer is unavailable.");
+
                 int width = XSize;
                 int height = YSize;
                 if (width == 0 || height == 0) return bitmap;
 
-                double range = max - min;
-                double invScaleLn = range > 0 ? 764.0 / Math.Log(range) : 0.0;
-                double invScaleLog10 = range > 0 ? 764.0 / Math.Log10(range) : 0.0;
-                double scale = range != 0.0 ? 764.0 / range : 0.0;
-                uint outOfRangePacked = (uint)((OutOfRangeColor.Alpha << 24) | (OutOfRangeColor.Blue << 16) | (OutOfRangeColor.Green << 8) | OutOfRangeColor.Red);
-                double logOffset = -min + double.Epsilon;
+                var colorScale = ColorScaleParams.From(min, max);
+                double invScaleLn = colorScale.InvScaleLn;
+                double invScaleLog10 = colorScale.InvScaleLog10;
+                double scale = colorScale.Scale;
+                uint outOfRangePacked = PackRgba(OutOfRangeColor.Red, OutOfRangeColor.Green, OutOfRangeColor.Blue, OutOfRangeColor.Alpha);
+                double logOffset = colorScale.LogOffset;
 
                 var data = Data;
                 var pixelPtr = (uint*)bitmap.GetPixels().ToPointer();
@@ -785,7 +936,7 @@ namespace CodeD
                         }
                     }
 
-                    if (width * height >= ParallelPixelThreshold)
+                    if ((long)width * height >= ParallelPixelThreshold)
                     {
                         Parallel.For(0, height, y => ProcessRows(y, y + 1));
                     }
@@ -808,11 +959,11 @@ namespace CodeD
         {
             int width = XSize;
             int height = YSize;
-            double range = max - min;
-            double invScaleLn = range > 0 ? 764.0 / Math.Log(range) : 0.0;
-            double invScaleLog10 = range > 0 ? 764.0 / Math.Log10(range) : 0.0;
-            double scale = range != 0.0 ? 764.0 / range : 0.0;
-            double logOffset = -min + double.Epsilon;
+            var colorScale = ColorScaleParams.From(min, max);
+            double invScaleLn = colorScale.InvScaleLn;
+            double invScaleLog10 = colorScale.InvScaleLog10;
+            double scale = colorScale.Scale;
+            double logOffset = colorScale.LogOffset;
 
             var data = Data;
             var pixelPtr = (uint*)bitmap.GetPixels().ToPointer();
@@ -831,104 +982,122 @@ namespace CodeD
             }
         }
 
-        private static void SetBlackPurpleWhiteColors(ref SKColor[] color)
-        {
-            for (int i = 0; i < 510; i++)
-            {
-                int visibility = (i + 1) / 2;
-                color[i] = new SKColor((byte)(visibility / 2), 0, (byte)visibility);
-            }
-            for (int i = 510; i < 765; i++)
-            {
-                int visibility = i - 510;
-                color[i] = new SKColor(255, (byte)visibility, 255);
-            }
-        }
-
-        private static void SetMonochromeColors(ref SKColor[] color)
-        {
-            for (int i = 0; i < 765; i++)
-            {
-                int visibility = (i + 1) / 3;
-                color[i] = new SKColor((byte)visibility, (byte)visibility, (byte)visibility);
-            }
-        }
-
-        private static void SetRainbowColors(ref SKColor[] color)
-        {
-            for (int i = 0; i < 255; i++)
-            {
-                color[i] = new SKColor(0, (byte)i, 255);
-            }
-            for (int i = 255; i < 510; i++)
-            {
-                color[i] = new SKColor((byte)(i - 255), 255, (byte)(510 - i));
-            }
-            for (int i = 510; i < 765; i++)
-            {
-                color[i] = new SKColor(255, (byte)(765 - i), 0);
-            }
-        }
-
         public void SaveAs(string filename)
         {
-            var data = Data;
-            using (var sw = new StreamWriter(filename, append: false, Encoding.UTF8, bufferSize: 65536))
+            EnterOperation();
+            try
             {
-                for (int j = 0; j < YSize; j++)
+                if (filename == null) throw new ArgumentNullException(nameof(filename));
+                if (string.IsNullOrWhiteSpace(filename))
+                    throw new ArgumentException("Filename must not be empty or whitespace.", nameof(filename));
+                var data = Data;
+                using (var sw = new StreamWriter(filename, append: false, Encoding.UTF8, bufferSize: 65536))
                 {
-                    for (int i = 0; i < XSize; i++)
+                    for (int j = 0; j < YSize; j++)
                     {
-                        sw.Write(data[i, j].ToString(CultureInfo.InvariantCulture));
-                        sw.Write('\t');
+                        for (int i = 0; i < XSize; i++)
+                        {
+                            sw.Write(data[i, j].ToString(CultureInfo.InvariantCulture));
+                            sw.Write('\t');
+                        }
+                        sw.WriteLine();
                     }
-                    sw.WriteLine();
                 }
+            }
+            finally
+            {
+                ExitOperation();
             }
         }
 
         public double[] GetColumnData(int columnNumber)
         {
-            double[] columnData = new double[YSize];
-            if (_data != null)
+            EnterOperation();
+            try
             {
-                Buffer.BlockCopy(_data, columnNumber * YSize * sizeof(double), columnData, 0, YSize * sizeof(double));
-            }
-            else
-            {
-                var rowBuf = _rowMajorBuffer;
-                int w = XSize;
-                for (int j = 0; j < YSize; j++)
+                if ((uint)columnNumber >= (uint)XSize)
+                    throw new ArgumentOutOfRangeException(nameof(columnNumber));
+                double[] columnData = new double[YSize];
+                if (_data != null)
                 {
-                    columnData[j] = rowBuf[j * w + columnNumber];
+                    if ((long)XSize * YSize * sizeof(double) > int.MaxValue)
+                    {
+                        for (int j = 0; j < YSize; j++)
+                        {
+                            columnData[j] = _data[columnNumber, j];
+                        }
+                    }
+                    else
+                    {
+                        Buffer.BlockCopy(_data, columnNumber * YSize * sizeof(double), columnData, 0, YSize * sizeof(double));
+                    }
                 }
+                else
+                {
+                    var rowBuf = _rowMajorBuffer;
+                    int w = XSize;
+                    for (int j = 0; j < YSize; j++)
+                    {
+                        columnData[j] = rowBuf[j * w + columnNumber];
+                    }
+                }
+                return columnData;
             }
-            return columnData;
+            finally
+            {
+                ExitOperation();
+            }
         }
 
         public double[] GetRowData(int rowNumber)
         {
-            double[] rowData = new double[XSize];
-            if (_rowMajorBuffer != null)
+            EnterOperation();
+            try
             {
-                Buffer.BlockCopy(_rowMajorBuffer, rowNumber * XSize * sizeof(double), rowData, 0, XSize * sizeof(double));
-            }
-            else
-            {
-                var data = Data;
-                for (int i = 0; i < XSize; i++)
+                if ((uint)rowNumber >= (uint)YSize)
+                    throw new ArgumentOutOfRangeException(nameof(rowNumber));
+                double[] rowData = new double[XSize];
+                if (_rowMajorBuffer != null)
                 {
-                    rowData[i] = data[i, rowNumber];
+                    var rowBuf = _rowMajorBuffer;
+                    if ((long)rowNumber * XSize * sizeof(double) > int.MaxValue)
+                    {
+                        for (int i = 0; i < XSize; i++)
+                        {
+                            rowData[i] = rowBuf[(int)((long)rowNumber * XSize + i)];
+                        }
+                    }
+                    else
+                    {
+                        Buffer.BlockCopy(rowBuf, rowNumber * XSize * sizeof(double), rowData, 0, XSize * sizeof(double));
+                    }
                 }
+                else
+                {
+                    var data = Data;
+                    for (int i = 0; i < XSize; i++)
+                    {
+                        rowData[i] = data[i, rowNumber];
+                    }
+                }
+                return rowData;
             }
-            return rowData;
+            finally
+            {
+                ExitOperation();
+            }
         }
 
         #region Image Processing
 
         public unsafe HeatmapRenderer GetPlaneCorrection()
         {
+            EnterOperation();
+            try
+            {
             if (PixelSize == 0) throw new ApplicationException("Set pixel size");
+            if (PixelSize < 0 || double.IsNaN(PixelSize) || double.IsInfinity(PixelSize))
+                throw new InvalidOperationException("PixelSize must be positive and finite.");
 
             var srcData = Data;
             int width = XSize;
@@ -936,7 +1105,7 @@ namespace CodeD
             double[,] corrected = new double[width, height];
             if (width == 0 || height == 0) return new HeatmapRenderer(corrected, PixelSize);
 
-            // Closed-form O(1) normal equation matrix coefficients (fixes sa = i^2 sum bug on square grids)
+            // Closed-form O(1) normal equation matrix coefficients
             double nx = width;
             double ny = height;
             double sf = nx * ny;
@@ -1046,28 +1215,55 @@ namespace CodeD
             }
 
             return new HeatmapRenderer(corrected, PixelSize);
+            }
+            finally
+            {
+                ExitOperation();
+            }
         }
 
         public HeatmapRenderer GetTrim(int x0, int y0, int xSizeNew, int ySizeNew)
         {
-            var srcData = Data;
-            double[,] trimming = new double[xSizeNew, ySizeNew];
-            int rowBytes = ySizeNew * sizeof(double);
-            for (int i = 0; i < xSizeNew; i++)
+            EnterOperation();
+            try
             {
-                Buffer.BlockCopy(
-                    srcData,
-                    ((x0 + i) * YSize + y0) * sizeof(double),
-                    trimming,
-                    (i * ySizeNew) * sizeof(double),
-                    rowBytes);
-            }
+                if (x0 < 0) throw new ArgumentOutOfRangeException(nameof(x0));
+                if (y0 < 0) throw new ArgumentOutOfRangeException(nameof(y0));
+                if (xSizeNew < 0) throw new ArgumentOutOfRangeException(nameof(xSizeNew));
+                if (ySizeNew < 0) throw new ArgumentOutOfRangeException(nameof(ySizeNew));
+                if ((long)x0 + xSizeNew > XSize)
+                    throw new ArgumentOutOfRangeException(x0 > XSize ? nameof(x0) : nameof(xSizeNew));
+                if ((long)y0 + ySizeNew > YSize)
+                    throw new ArgumentOutOfRangeException(y0 > YSize ? nameof(y0) : nameof(ySizeNew));
+                if (xSizeNew == 0 || ySizeNew == 0)
+                    return new HeatmapRenderer(new double[0, 0], PixelSize);
 
-            return new HeatmapRenderer(trimming, PixelSize);
+                var srcData = Data;
+                double[,] trimming = new double[xSizeNew, ySizeNew];
+                int rowBytes = ySizeNew * sizeof(double);
+                for (int i = 0; i < xSizeNew; i++)
+                {
+                    Buffer.BlockCopy(
+                        srcData,
+                        ((x0 + i) * YSize + y0) * sizeof(double),
+                        trimming,
+                        (i * ySizeNew) * sizeof(double),
+                        rowBytes);
+                }
+
+                return new HeatmapRenderer(trimming, PixelSize);
+            }
+            finally
+            {
+                ExitOperation();
+            }
         }
 
         public unsafe HeatmapRenderer GetRotateCCW()
         {
+            EnterOperation();
+            try
+            {
             var srcData = Data;
             int w = XSize;
             int h = YSize;
@@ -1097,10 +1293,18 @@ namespace CodeD
             }
 
             return new HeatmapRenderer(rotated, PixelSize);
+            }
+            finally
+            {
+                ExitOperation();
+            }
         }
 
         public unsafe HeatmapRenderer GetRotateCW()
         {
+            EnterOperation();
+            try
+            {
             var srcData = Data;
             int w = XSize;
             int h = YSize;
@@ -1130,44 +1334,62 @@ namespace CodeD
             }
 
             return new HeatmapRenderer(rotated, PixelSize);
+            }
+            finally
+            {
+                ExitOperation();
+            }
         }
 
         public HeatmapRenderer GetRotate(double rad)
         {
-            var srcData = Data;
-            double cos = Math.Cos(rad);
-            double sin = Math.Sin(rad);
-
-            int int_cos = (int)(cos * 1024);
-            int int_sin = (int)(sin * 1024);
-
-            int dw = (int)(Math.Abs(XSize * cos) + Math.Abs(XSize * sin) + 0.5);
-            int dh = (int)(Math.Abs(YSize * cos) + Math.Abs(YSize * sin) + 0.5);
-
-            int sCX = XSize / 2;
-            int sCY = YSize / 2;
-            int dCX = dw / 2;
-            int dCY = dh / 2;
-
-            double[,] newZMap = new double[dw, dh];
-            for (int x2 = 0; x2 < dw; x2++)
+            EnterOperation();
+            try
             {
-                int dxCos = (x2 - dCX) * int_cos;
-                int dxSin = (x2 - dCX) * int_sin;
-                for (int y2 = 0; y2 < dh; y2++)
-                {
-                    int dy = y2 - dCY;
-                    int x1 = ((dxCos - dy * int_sin) >> 10) + sCX;
-                    int y1 = ((dxSin + dy * int_cos) >> 10) + sCY;
+                if (double.IsNaN(rad) || double.IsInfinity(rad))
+                    throw new ArgumentOutOfRangeException(nameof(rad));
+                if (XSize == 0 || YSize == 0)
+                    return new HeatmapRenderer(new double[0, 0], PixelSize);
 
-                    if ((uint)x1 < (uint)XSize && (uint)y1 < (uint)YSize)
+                var srcData = Data;
+                double cos = Math.Cos(rad);
+                double sin = Math.Sin(rad);
+
+                int int_cos = (int)(cos * 1024);
+                int int_sin = (int)(sin * 1024);
+
+                int dw = (int)(Math.Abs(XSize * cos) + Math.Abs(YSize * sin) + 0.5);
+                int dh = (int)(Math.Abs(XSize * sin) + Math.Abs(YSize * cos) + 0.5);
+
+                int sCX = XSize / 2;
+                int sCY = YSize / 2;
+                int dCX = dw / 2;
+                int dCY = dh / 2;
+
+                double[,] newZMap = new double[dw, dh];
+                for (int x2 = 0; x2 < dw; x2++)
+                {
+                    int dxCos = (x2 - dCX) * int_cos;
+                    int dxSin = (x2 - dCX) * int_sin;
+                    for (int y2 = 0; y2 < dh; y2++)
                     {
-                        newZMap[x2, y2] = srcData[x1, y1];
+                        int dy = y2 - dCY;
+                        int x1 = ((dxCos - dy * int_sin) >> 10) + sCX;
+                        int y1 = ((dxSin + dy * int_cos) >> 10) + sCY;
+
+                        if ((uint)x1 < (uint)XSize && (uint)y1 < (uint)YSize)
+                        {
+                            newZMap[x2, y2] = srcData[x1, y1];
+                        }
                     }
                 }
-            }
 
-            return new HeatmapRenderer(newZMap);
+                return new HeatmapRenderer(newZMap, PixelSize);
+            }
+            finally
+            {
+                ExitOperation();
+            }
         }
 
         #endregion Image Processing
