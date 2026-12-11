@@ -349,107 +349,101 @@ namespace CodeD
                 return;
             }
 
-            int estLines = Math.Max(64, (totalBytes - bodyStartOffset) / 10 + 16);
-            int[] lineStarts = ArrayPool<int>.Shared.Rent(estLines);
-            try
+            // Count rows only. A full line-start index is a ~1 MiB int[] and the sole buffer of
+            // that ArrayPool bucket, so the next await continuation allocates it again.
+            fixed (byte* pBase = rawBytes)
             {
-                fixed (byte* pBase = rawBytes)
+                int lineCount = CountDataLinesUtf8(pBase, totalBytes, bodyStartOffset);
+
+                if (lineCount == 0)
                 {
-                    int lineCount = CsvParsingHelpers.ScanLineStartsUtf8(pBase, totalBytes, bodyStartOffset, ref lineStarts);
+                    _loadingSuccess = false;
+                    return;
+                }
 
-                    if (lineCount == 0)
+                var dblPool = ArrayPool<double>.Shared;
+                double[] xArr = dblPool.Rent(lineCount);
+                double[] yArr = dblPool.Rent(lineCount);
+                double[] zArr = dblPool.Rent(lineCount);
+
+                try
+                {
+                    AxisStats globalX = AxisStats.CreateEmpty();
+                    AxisStats globalY = AxisStats.CreateEmpty();
+                    double globalZMin = double.PositiveInfinity;
+                    double globalZMax = double.NegativeInfinity;
+                    int zColIndex = zColNum - 1;
+
+                    fixed (double* px = xArr)
+                    fixed (double* py = yArr)
+                    fixed (double* pz = zArr)
                     {
-                        _loadingSuccess = false;
-                        return;
-                    }
+                        nint bytesAddr = (nint)pBase;
+                        nint xAddr = (nint)px;
+                        nint yAddr = (nint)py;
+                        nint zAddr = (nint)pz;
 
-                    var dblPool = ArrayPool<double>.Shared;
-                    double[] xArr = dblPool.Rent(lineCount);
-                    double[] yArr = dblPool.Rent(lineCount);
-                    double[] zArr = dblPool.Rent(lineCount);
-
-                    try
-                    {
-                        AxisStats globalX = AxisStats.CreateEmpty();
-                        AxisStats globalY = AxisStats.CreateEmpty();
-                        double globalZMin = double.PositiveInfinity;
-                        double globalZMax = double.NegativeInfinity;
-                        int zColIndex = zColNum - 1;
-
-                        fixed (int* pStarts = lineStarts)
-                        fixed (double* px = xArr)
-                        fixed (double* py = yArr)
-                        fixed (double* pz = zArr)
+                        if (lineCount >= 4096)
                         {
-                            nint bytesAddr = (nint)pBase;
-                            nint startsAddr = (nint)pStarts;
-                            nint xAddr = (nint)px;
-                            nint yAddr = (nint)py;
-                            nint zAddr = (nint)pz;
+                            int workerCount = Math.Min(Environment.ProcessorCount, Math.Max(1, lineCount / 2048));
+                            var workerX = new AxisStats[workerCount];
+                            var workerY = new AxisStats[workerCount];
+                            var workerZMin = new double[workerCount];
+                            var workerZMax = new double[workerCount];
+                            int linesPerWorker = (lineCount + workerCount - 1) / workerCount;
+                            int* workerStarts = stackalloc int[workerCount];
+                            FillWorkerLineStarts(pBase, totalBytes, bodyStartOffset, linesPerWorker, workerCount, workerStarts);
+                            nint startsAddr = (nint)workerStarts;
 
-                            if (lineCount >= 4096)
+                            Parallel.For(0, workerCount, w =>
                             {
-                                int workerCount = Math.Min(Environment.ProcessorCount, Math.Max(1, lineCount / 2048));
-                                var workerX = new AxisStats[workerCount];
-                                var workerY = new AxisStats[workerCount];
-                                var workerZMin = new double[workerCount];
-                                var workerZMax = new double[workerCount];
-                                int linesPerWorker = (lineCount + workerCount - 1) / workerCount;
-
-                                Parallel.For(0, workerCount, w =>
+                                int r0 = w * linesPerWorker;
+                                int r1 = Math.Min(r0 + linesPerWorker, lineCount);
+                                if (r0 >= r1)
                                 {
-                                    int r0 = w * linesPerWorker;
-                                    int r1 = Math.Min(r0 + linesPerWorker, lineCount);
-                                    if (r0 >= r1)
-                                    {
-                                        workerX[w] = AxisStats.CreateEmpty();
-                                        workerY[w] = AxisStats.CreateEmpty();
-                                        workerZMin[w] = double.PositiveInfinity;
-                                        workerZMax[w] = double.NegativeInfinity;
-                                        return;
-                                    }
-                                    ParseXyzRangeUtf8(
-                                        (byte*)bytesAddr, totalBytes, (int*)startsAddr, lineCount,
-                                        r0, r1, sep, zColIndex,
-                                        (double*)xAddr, (double*)yAddr, (double*)zAddr,
-                                        out AxisStats lx, out AxisStats ly, out double lzMin, out double lzMax);
-                                    workerX[w] = lx;
-                                    workerY[w] = ly;
-                                    workerZMin[w] = lzMin;
-                                    workerZMax[w] = lzMax;
-                                });
-
-                                for (int w = 0; w < workerCount; w++)
-                                {
-                                    globalX.Merge(in workerX[w]);
-                                    globalY.Merge(in workerY[w]);
-                                    if (workerZMin[w] < globalZMin) globalZMin = workerZMin[w];
-                                    if (workerZMax[w] > globalZMax) globalZMax = workerZMax[w];
+                                    workerX[w] = AxisStats.CreateEmpty();
+                                    workerY[w] = AxisStats.CreateEmpty();
+                                    workerZMin[w] = double.PositiveInfinity;
+                                    workerZMax[w] = double.NegativeInfinity;
+                                    return;
                                 }
-                            }
-                            else
-                            {
-                                ParseXyzRangeUtf8(
-                                    pBase, totalBytes, pStarts, lineCount,
-                                    0, lineCount, sep, zColIndex,
-                                    px, py, pz,
-                                    out globalX, out globalY, out globalZMin, out globalZMax);
-                            }
+                                ParseXyzByteRangeUtf8(
+                                    (byte*)bytesAddr, totalBytes, ((int*)startsAddr)[w], r1 - r0, r0,
+                                    sep, zColIndex,
+                                    (double*)xAddr, (double*)yAddr, (double*)zAddr,
+                                    out AxisStats lx, out AxisStats ly, out double lzMin, out double lzMax);
+                                workerX[w] = lx;
+                                workerY[w] = ly;
+                                workerZMin[w] = lzMin;
+                                workerZMax[w] = lzMax;
+                            });
 
-                            BuildRowMajorGridFromPoints(px, py, pz, lineCount, in globalX, in globalY, globalZMin, globalZMax);
+                            for (int w = 0; w < workerCount; w++)
+                            {
+                                globalX.Merge(in workerX[w]);
+                                globalY.Merge(in workerY[w]);
+                                if (workerZMin[w] < globalZMin) globalZMin = workerZMin[w];
+                                if (workerZMax[w] > globalZMax) globalZMax = workerZMax[w];
+                            }
                         }
-                    }
-                    finally
-                    {
-                        dblPool.Return(xArr, clearArray: false);
-                        dblPool.Return(yArr, clearArray: false);
-                        dblPool.Return(zArr, clearArray: false);
+                        else
+                        {
+                            ParseXyzByteRangeUtf8(
+                                pBase, totalBytes, bodyStartOffset, lineCount, 0,
+                                sep, zColIndex,
+                                px, py, pz,
+                                out globalX, out globalY, out globalZMin, out globalZMax);
+                        }
+
+                        BuildRowMajorGridFromPoints(px, py, pz, lineCount, in globalX, in globalY, globalZMin, globalZMax);
                     }
                 }
-            }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(lineStarts);
+                finally
+                {
+                    dblPool.Return(xArr, clearArray: false);
+                    dblPool.Return(yArr, clearArray: false);
+                    dblPool.Return(zArr, clearArray: false);
+                }
             }
         }
 
@@ -580,12 +574,84 @@ namespace CodeD
             }
         }
 
+        /// <summary>
+        /// Same row count as <see cref="CsvParsingHelpers.ScanLineStartsUtf8"/> after trailing
+        /// lines that contain only CR, LF, space, or tab are dropped.
+        /// </summary>
+        private static unsafe int CountDataLinesUtf8(byte* pBase, int totalBytes, int bodyStart)
+        {
+            if (bodyStart < 0 || bodyStart >= totalBytes) return 0;
+
+            int lastContent = -1;
+            for (int i = bodyStart; i < totalBytes; i++)
+            {
+                byte c = pBase[i];
+                if (c != (byte)'\r' && c != (byte)'\n' && c != (byte)' ' && c != (byte)'\t')
+                    lastContent = i;
+            }
+            if (lastContent < 0) return 0;
+
+            int contentLineStart = bodyStart;
+            for (int i = lastContent; i > bodyStart; i--)
+            {
+                if (pBase[i - 1] == (byte)'\n')
+                {
+                    contentLineStart = i;
+                    break;
+                }
+            }
+
+            // bodyStart is line 0. Each '\n' whose next byte is still inside the file begins another line.
+            // Lines that start after the last non-blank line are the trailing blanks ScanLineStartsUtf8 trims.
+            int count = 1;
+            ReadOnlySpan<byte> span = new ReadOnlySpan<byte>(pBase, totalBytes);
+            int idx = bodyStart;
+            while (idx < contentLineStart)
+            {
+                int rel = span.Slice(idx, contentLineStart - idx).IndexOf((byte)'\n');
+                if (rel < 0) break;
+                int nl = idx + rel;
+                if (nl + 1 < totalBytes) count++;
+                idx = nl + 1;
+            }
+            return count;
+        }
+
+        private static unsafe void FillWorkerLineStarts(
+            byte* pBase, int totalBytes, int bodyStart, int linesPerWorker, int workerCount, int* starts)
+        {
+            for (int w = 0; w < workerCount; w++) starts[w] = totalBytes;
+            if (workerCount <= 0) return;
+            starts[0] = bodyStart;
+            if (workerCount == 1 || linesPerWorker <= 0) return;
+
+            ReadOnlySpan<byte> span = new ReadOnlySpan<byte>(pBase, totalBytes);
+            int nextWorker = 1;
+            long nextLine = linesPerWorker;
+            int line = 0;
+            int idx = bodyStart;
+            while (idx < totalBytes && nextWorker < workerCount)
+            {
+                int rel = span.Slice(idx).IndexOf((byte)'\n');
+                if (rel < 0) break;
+                int nl = idx + rel;
+                if (nl + 1 >= totalBytes) break;
+                line++;
+                idx = nl + 1;
+                if (line == nextLine)
+                {
+                    starts[nextWorker++] = idx;
+                    nextLine += linesPerWorker;
+                }
+            }
+        }
+
 #if NET8_0_OR_GREATER
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
 #endif
-        private static unsafe void ParseXyzRangeUtf8(
-            byte* pBase, int totalBytes, int* lineStarts, int totalLines,
-            int rStart, int rEnd, byte sep, int zColIndex,
+        private static unsafe void ParseXyzByteRangeUtf8(
+            byte* pBase, int totalBytes, int byteStart, int lineCount, int rStart,
+            byte sep, int zColIndex,
             double* px, double* py, double* pz,
             out AxisStats outX, out AxisStats outY, out double outZMin, out double outZMax)
         {
@@ -595,29 +661,31 @@ namespace CodeD
             double lzMax = double.NegativeInfinity;
             int maxNeededCol = zColIndex > 1 ? zColIndex : 1;
 
-            for (int r = rStart; r < rEnd; r++)
+            int r = rStart;
+            int cur = byteStart;
+            for (int n = 0; n < lineCount; n++, r++)
             {
-                int start = lineStarts[r];
-                // Next row starts right after '\n', so this line ends at nextStart - 1.
-                // Use totalLines (not the worker-local rEnd) so chunk-last rows still use the next row offset.
-                // Final row: FindLineEnd returns the '\n' index (or totalBytes), excluding trailing blank lines trimmed by ScanLineStartsUtf8.
-                int end = (r + 1 < totalLines) ? (lineStarts[r + 1] - 1) : CsvParsingHelpers.FindLineEnd(pBase, start, totalBytes);
+                int start = cur;
+                // FindLineEnd returns the '\n' index, or totalBytes when the row has no newline.
+                // That matches the old lineStarts[r + 1] - 1 end for every row that is not past EOF.
+                int end = CsvParsingHelpers.FindLineEnd(pBase, start, totalBytes);
+                int next = end < totalBytes ? end + 1 : totalBytes;
                 if (end > start && pBase[end - 1] == (byte)'\r') end--;
 
                 double xv = double.NaN;
                 double yv = double.NaN;
                 double zv = double.NaN;
 
-                int cur = start;
+                int tok = start;
                 int col = 0;
                 // Stop scanning the line immediately once X (0), Y (1), and Z (zColIndex) have been extracted!
-                while (cur < end && col <= maxNeededCol)
+                while (tok < end && col <= maxNeededCol)
                 {
-                    while (cur < end && pBase[cur] == sep) cur++;
-                    if (cur >= end) break;
-                    int tokStart = cur;
-                    while (cur < end && pBase[cur] != sep) cur++;
-                    int tokLen = cur - tokStart;
+                    while (tok < end && pBase[tok] == sep) tok++;
+                    if (tok >= end) break;
+                    int tokStart = tok;
+                    while (tok < end && pBase[tok] != sep) tok++;
+                    int tokLen = tok - tokStart;
 
                     if (col == 0)
                     {
@@ -641,12 +709,13 @@ namespace CodeD
                     }
 
                     col++;
-                    cur++;
+                    tok++;
                 }
 
                 px[r] = xv;
                 py[r] = yv;
                 pz[r] = zv;
+                cur = next;
 
                 if (!double.IsNaN(zv))
                 {
